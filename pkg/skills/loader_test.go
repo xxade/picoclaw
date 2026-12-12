@@ -266,6 +266,29 @@ func TestListSkillsDirWithoutSkillMD(t *testing.T) {
 	assert.Equal(t, "real-skill", skills[0].Name)
 }
 
+func TestListSkillsSymlinkedSkillDir(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspace")
+	global := filepath.Join(tmp, "global")
+	repo := filepath.Join(tmp, "repo", "skills")
+
+	// Real skill directory, as if checked out from a repository
+	createSkillDir(t, repo, "linked-skill", "linked-skill", "via symlink")
+
+	// Symlink inside workspace/skills pointing at it
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "skills"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(repo, "linked-skill"),
+		filepath.Join(ws, "skills", "linked-skill")))
+
+	sl := NewSkillsLoader(ws, global, "")
+	skills := sl.ListSkills()
+
+	require.Len(t, skills, 1)
+	assert.Equal(t, "linked-skill", skills[0].Name)
+	assert.Equal(t, "workspace", skills[0].Source)
+	assert.Equal(t, "via symlink", skills[0].Description)
+}
+
 func TestStripFrontmatter(t *testing.T) {
 	sl := &SkillsLoader{}
 

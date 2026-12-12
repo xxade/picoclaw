@@ -107,7 +107,12 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 			return
 		}
 		for _, d := range dirs {
-			if !d.IsDir() {
+			// Skill directories may be symlinks (e.g. workspace/skills/foo →
+			// repo/skills/foo). DirEntry.IsDir() is false for symlinks, so
+			// resolve the path with os.Stat before the check.
+			full := filepath.Join(dir, d.Name())
+			fi, err := os.Stat(full)
+			if err != nil || !fi.IsDir() {
 				continue
 			}
 			skillFile := filepath.Join(dir, d.Name(), "SKILL.md")
