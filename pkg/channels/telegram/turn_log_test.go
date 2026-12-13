@@ -26,7 +26,7 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 	if !strings.Contains(got, "<details>") || !strings.Contains(got, "</details>") {
 		t.Fatalf("tool block must be a <details> block, got %q", got)
 	}
-	if !strings.Contains(got, "<summary>Tool calls</summary>") {
+	if !strings.Contains(got, "<summary>Used 1 tool</summary>") {
 		t.Fatalf("summary wrong, got %q", got)
 	}
 	if !strings.Contains(got, "• ***rostics\\_api*** `double`") {
@@ -46,11 +46,11 @@ func TestRenderTurnLogRichGroupsConsecutiveToolSegments(t *testing.T) {
 	if strings.Count(got, "<details>") != 1 {
 		t.Fatalf("consecutive tool segments must merge into one block, got %q", got)
 	}
-	if !strings.Contains(got, "<summary>Tool calls</summary>") {
-		t.Fatalf("summary wrong, got %q", got)
+	if !strings.Contains(got, "<summary>Used 2 tools</summary>") {
+		t.Fatalf("summary count wrong, got %q", got)
 	}
-	if !strings.Contains(got, "• ***web\\_search***\n• ***memory*** `запись`") {
-		t.Fatalf("entries must form a tight bulleted list, got %q", got)
+	if !strings.Contains(got, "• ***web\\_search***\n\n• ***memory*** `запись`") {
+		t.Fatalf("entries must be one per line, got %q", got)
 	}
 }
 
@@ -136,7 +136,7 @@ func TestRenderTurnLogPlain(t *testing.T) {
 		},
 	}
 	got := renderTurnLogPlain(segments, "")
-	if !strings.Contains(got, "Tool calls") {
+	if !strings.Contains(got, "Used 1 tool") {
 		t.Fatalf("plain summary missing, got %q", got)
 	}
 	if !strings.Contains(got, "  a — idx=1") {

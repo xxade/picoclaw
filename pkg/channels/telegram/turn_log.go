@@ -15,9 +15,9 @@ import (
 // grows by editing. This file implements channels.TurnLogCapableChannel for
 // Telegram:
 //
-//   - tool calls render as collapsible <details> blocks ("Tool calls") with
-//     each call as a bulleted list entry: the tool name in bold italics and
-//     its content in monospace inline code (no JSON wrapper, no emojis),
+//   - tool calls render as collapsible <details> blocks ("Used N tool(s)")
+//     with each call as a bulleted list entry: the tool name in bold italics
+//     and its content in monospace inline code (no JSON wrapper, no emojis),
 //   - narration renders as plain paragraphs,
 //   - the final answer renders with a ✅ prefix and native tg-button-row
 //     buttons,
@@ -155,7 +155,7 @@ func renderTurnLogRich(segments []channels.TurnLogSegment, workingFooter string)
 }
 
 // renderTurnLogPlain renders segments without rich markdown: tool chains
-// become a "Tool calls" header with indented lines, the final answer
+// become a "Used N tool(s)" header with indented lines, the final answer
 // gets a ✅ prefix and its button markup degrades to plain labels.
 func renderTurnLogPlain(segments []channels.TurnLogSegment, workingFooter string) string {
 	var b strings.Builder
@@ -167,7 +167,7 @@ func renderTurnLogPlain(segments []channels.TurnLogSegment, workingFooter string
 			if len(tools) == 0 {
 				continue
 			}
-			b.WriteString(turnLogToolsSummary())
+			b.WriteString(turnLogToolsSummary(len(tools)))
 			b.WriteString("\n")
 			for _, tool := range tools {
 				if line := formatTurnLogToolLine(tool); line != "" {
@@ -225,7 +225,7 @@ func writeTurnLogRichBlock(b *strings.Builder, tools []channels.TurnLogTool) {
 		return
 	}
 	b.WriteString("<details>\n<summary>")
-	b.WriteString(turnLogToolsSummary())
+	b.WriteString(turnLogToolsSummary(len(tools)))
 	b.WriteString("</summary>\n\n")
 	var lines []string
 	for _, tool := range tools {
@@ -233,13 +233,17 @@ func writeTurnLogRichBlock(b *strings.Builder, tools []channels.TurnLogTool) {
 			lines = append(lines, line)
 		}
 	}
-	// Single newlines keep the entries tight, like a bulleted list.
-	b.WriteString(strings.Join(lines, "\n"))
+	// Blank lines keep one call per line: rich markdown collapses single
+	// newlines into spaces.
+	b.WriteString(strings.Join(lines, "\n\n"))
 	b.WriteString("\n\n</details>\n\n")
 }
 
-func turnLogToolsSummary() string {
-	return "Tool calls"
+func turnLogToolsSummary(count int) string {
+	if count == 1 {
+		return "Used 1 tool"
+	}
+	return fmt.Sprintf("Used %d tools", count)
 }
 
 // formatTurnLogToolRichLine renders one tool call as a bulleted list entry:
