@@ -156,33 +156,44 @@ func jsonValEq(a, b any) bool {
 	return string(aJSON) == string(bJSON)
 }
 
-func TestFormatToolArgsCompact(t *testing.T) {
+func TestFormatToolArgsContentPrefersCommand(t *testing.T) {
+	// The JSON wrapper is gone: exec's action=run drops in favor of the
+	// command content.
 	args := map[string]any{
 		"command": "uname -a && uptime",
 		"action":  "run",
 		"timeout": float64(30),
 		"quiet":   true,
-		"nested":  map[string]any{"a": 1},
 	}
-	got := FormatToolArgsCompact(args, 200)
-	want := `action=run, command="uname -a && uptime", nested="{\"a\":1}", quiet=true, timeout=30`
-	if got != want {
-		t.Fatalf("FormatToolArgsCompact() = %q, want %q", got, want)
+	got := FormatToolArgsContent(args, 200)
+	if got != "uname -a && uptime" {
+		t.Fatalf("FormatToolArgsContent() = %q, want %q", got, "uname -a && uptime")
 	}
 }
 
-func TestFormatToolArgsCompactEmpty(t *testing.T) {
-	if got := FormatToolArgsCompact(nil, 100); got != "" {
+func TestFormatToolArgsContentFallbacks(t *testing.T) {
+	// Single argument: its value.
+	if got := FormatToolArgsContent(map[string]any{"path": "README.md"}, 200); got != "README.md" {
+		t.Fatalf("single arg = %q, want README.md", got)
+	}
+	// No priority key, several arguments: values joined in key order.
+	if got := FormatToolArgsContent(map[string]any{"b": "two", "a": float64(1)}, 200); got != "1 two" {
+		t.Fatalf("joined = %q, want %q", got, "1 two")
+	}
+}
+
+func TestFormatToolArgsContentEmpty(t *testing.T) {
+	if got := FormatToolArgsContent(nil, 100); got != "" {
 		t.Fatalf("nil args = %q, want empty", got)
 	}
-	if got := FormatToolArgsCompact(map[string]any{}, 100); got != "" {
+	if got := FormatToolArgsContent(map[string]any{}, 100); got != "" {
 		t.Fatalf("empty args = %q, want empty", got)
 	}
 }
 
-func TestFormatToolArgsCompactTruncatesValueAndLine(t *testing.T) {
+func TestFormatToolArgsContentTruncatesValueAndLine(t *testing.T) {
 	long := strings.Repeat("x", 200)
-	got := FormatToolArgsCompact(map[string]any{"command": long}, 50)
+	got := FormatToolArgsContent(map[string]any{"command": long}, 50)
 	if len([]rune(got)) > 52 {
 		t.Fatalf("line not truncated: %d runes", len([]rune(got)))
 	}
@@ -190,16 +201,8 @@ func TestFormatToolArgsCompactTruncatesValueAndLine(t *testing.T) {
 		t.Fatalf("ellipsis missing: %q", got)
 	}
 	// Per-value cap applies before the line cap.
-	got = FormatToolArgsCompact(map[string]any{"command": long}, 1000)
-	if len([]rune(got)) > 80+len(`command=""…`) {
+	got = FormatToolArgsContent(map[string]any{"command": long}, 1000)
+	if len([]rune(got)) > 81 {
 		t.Fatalf("value not capped: %d runes", len([]rune(got)))
-	}
-}
-
-func TestFormatToolArgsCompactQuotesInnerQuotes(t *testing.T) {
-	got := FormatToolArgsCompact(map[string]any{"cmd": `echo "hi"`}, 100)
-	want := `cmd="echo \"hi\""`
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -217,7 +217,7 @@ toolLoop:
 								kind: messageKindToolFeedback,
 								raw: map[string]string{
 									metadataKeyTurnLogToolName:      toolName,
-									metadataKeyTurnLogToolArguments: utils.FormatToolArgsCompact(toolArgs, toolFeedbackMaxLen),
+									metadataKeyTurnLogToolArguments: utils.FormatToolArgsContent(toolArgs, toolFeedbackMaxLen),
 								},
 							},
 						))
@@ -515,7 +515,7 @@ toolLoop:
 					kind: messageKindToolFeedback,
 					raw: map[string]string{
 						metadataKeyTurnLogToolName:      toolName,
-						metadataKeyTurnLogToolArguments: utils.FormatToolArgsCompact(toolArgs, toolFeedbackMaxLen),
+						metadataKeyTurnLogToolArguments: utils.FormatToolArgsContent(toolArgs, toolFeedbackMaxLen),
 					},
 				},
 			))

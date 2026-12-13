@@ -296,10 +296,10 @@ func TestParseToolFeedbackContent(t *testing.T) {
 		t.Fatalf("name = %q, want rostics_api", tool.Name)
 	}
 	// The explanation body is the model's narration: it must NOT end up on the
-	// tool line. Arguments are compacted back from the json preview; simple
-	// scalar values stay bare.
-	if tool.Arguments != `combo=double` {
-		t.Fatalf("arguments = %q, want compact combo=double", tool.Arguments)
+	// tool line. The content is recovered from the json preview: the priority
+	// key list has no "combo", so the single value wins.
+	if tool.Arguments != "double" {
+		t.Fatalf("arguments = %q, want content double", tool.Arguments)
 	}
 }
 
@@ -338,7 +338,7 @@ func TestTurnLogSegmentForMessagePrefersStructuredRaw(t *testing.T) {
 			Raw: map[string]string{
 				"message_kind":                  "tool_feedback",
 				metadataKeyTurnLogToolName:      "structured_name",
-				metadataKeyTurnLogToolArguments: `q="structured"`,
+				metadataKeyTurnLogToolArguments: "structured",
 			},
 		},
 	}
@@ -346,8 +346,8 @@ func TestTurnLogSegmentForMessagePrefersStructuredRaw(t *testing.T) {
 	if seg.Kind != TurnLogSegmentTools {
 		t.Fatalf("kind = %v, want tools", seg.Kind)
 	}
-	if len(seg.Tools) != 1 || seg.Tools[0].Name != "structured_name" || seg.Tools[0].Arguments != `q="structured"` {
-		t.Fatalf("tools = %+v, want structured name+arguments", seg.Tools)
+	if len(seg.Tools) != 1 || seg.Tools[0].Name != "structured_name" || seg.Tools[0].Arguments != "structured" {
+		t.Fatalf("tools = %+v, want structured name+content", seg.Tools)
 	}
 }
 

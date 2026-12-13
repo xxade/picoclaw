@@ -18,7 +18,7 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 		{
 			Kind: channels.TurnLogSegmentTools,
 			Tools: []channels.TurnLogTool{
-				{Name: "rostics_api", Arguments: `combo="double"`},
+				{Name: "rostics_api", Arguments: "double"},
 			},
 		},
 	}
@@ -26,11 +26,11 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 	if !strings.Contains(got, "<details>") || !strings.Contains(got, "</details>") {
 		t.Fatalf("tool block must be a <details> block, got %q", got)
 	}
-	if !strings.Contains(got, "<summary>Used 1 tool</summary>") {
-		t.Fatalf("single tool summary wrong, got %q", got)
+	if !strings.Contains(got, "<summary>Tool calls</summary>") {
+		t.Fatalf("summary wrong, got %q", got)
 	}
-	if !strings.Contains(got, `*rostics\_api — combo="double"*`) {
-		t.Fatalf("tool line must be fully italicized (underscores escaped), got %q", got)
+	if !strings.Contains(got, "• ***rostics\\_api*** `double`") {
+		t.Fatalf("tool line must be a bullet with bold-italic name and monospace content, got %q", got)
 	}
 	if strings.Contains(got, "🔧") {
 		t.Fatalf("tool lines must not carry emojis, got %q", got)
@@ -40,14 +40,17 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 func TestRenderTurnLogRichGroupsConsecutiveToolSegments(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "web_search"}}},
-		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "memory", Arguments: `key="запись"`}}},
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "memory", Arguments: "запись"}}},
 	}
 	got := renderTurnLogRich(segments, "")
 	if strings.Count(got, "<details>") != 1 {
 		t.Fatalf("consecutive tool segments must merge into one block, got %q", got)
 	}
-	if !strings.Contains(got, "<summary>Used 2 tools</summary>") {
-		t.Fatalf("summary count wrong, got %q", got)
+	if !strings.Contains(got, "<summary>Tool calls</summary>") {
+		t.Fatalf("summary wrong, got %q", got)
+	}
+	if !strings.Contains(got, "• ***web\\_search***\n• ***memory*** `запись`") {
+		t.Fatalf("entries must form a tight bulleted list, got %q", got)
 	}
 }
 
@@ -86,13 +89,25 @@ func TestRenderTurnLogRichFinalPrefixAndButtons(t *testing.T) {
 	}
 }
 
-func TestRenderTurnLogRichEscapesAsterisksInToolLines(t *testing.T) {
+func TestRenderTurnLogRichEscapesMarkdownInToolLines(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "we*ird", Arguments: "a*b_c`d"}}},
 	}
 	got := renderTurnLogRich(segments, "")
-	if !strings.Contains(got, "we\\*ird — a\\*b\\_c\\`d") {
-		t.Fatalf("markdown-significant characters must be escaped inside italic lines, got %q", got)
+	// The name is escaped inside the bold-italic span; content with a backtick
+	// cannot live in a code span, so it falls back to escaped plain text.
+	if !strings.Contains(got, "• ***we\\*ird*** a\\*b\\_c\\`d") {
+		t.Fatalf("markdown-significant characters must be escaped, got %q", got)
+	}
+}
+
+func TestRenderTurnLogRichFlattensMultilineContent(t *testing.T) {
+	segments := []channels.TurnLogSegment{
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "exec", Arguments: "cd /x &&\nls"}}},
+	}
+	got := renderTurnLogRich(segments, "")
+	if !strings.Contains(got, "• ***exec*** `cd /x &&␊ls`") {
+		t.Fatalf("newlines must flatten inside the code span, got %q", got)
 	}
 }
 
@@ -121,7 +136,7 @@ func TestRenderTurnLogPlain(t *testing.T) {
 		},
 	}
 	got := renderTurnLogPlain(segments, "")
-	if !strings.Contains(got, "Used 1 tool") {
+	if !strings.Contains(got, "Tool calls") {
 		t.Fatalf("plain summary missing, got %q", got)
 	}
 	if !strings.Contains(got, "  a — idx=1") {

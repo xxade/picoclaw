@@ -62,41 +62,47 @@ func FormatToolFeedbackMessage(toolName, explanation, argsPreview string) string
 // one verbose argument (a file body, a long command) cannot swallow the line.
 const maxToolArgValueRunes = 80
 
-// FormatToolArgsCompact renders tool arguments as a single compact line:
-// `key=value, key="string value"` (keys sorted for determinism). String values
-// are quoted and capped at maxToolArgValueRunes; other values use compact JSON.
-// The whole line is capped at maxRunes (rune count) with a trailing ellipsis.
-// Empty args render as an empty string.
-func FormatToolArgsCompact(args map[string]any, maxRunes int) string {
+// toolArgContentKeyPriority lists argument keys that best represent the
+// "content" of a tool call — the thing worth showing on a turn-log line. The
+// first key present wins, so exec's action=run drops in favor of the command.
+var toolArgContentKeyPriority = []string{
+	"command", "query", "path", "file_path", "url", "pattern",
+	"text", "content", "message", "key", "value",
+}
+
+// FormatToolArgsContent renders the content of a tool call without any JSON
+// wrapper: the value of the most content-like argument (see
+// toolArgContentKeyPriority), falling back to the single argument's value,
+// then to all values joined in key order. Values are capped at
+// maxToolArgValueRunes and the whole rendering at maxRunes (rune count), each
+// with a trailing ellipsis. Empty args render as an empty string.
+func FormatToolArgsContent(args map[string]any, maxRunes int) string {
 	if len(args) == 0 {
 		return ""
+	}
+	for _, k := range toolArgContentKeyPriority {
+		if v, ok := args[k]; ok {
+			return capLine(capToolArgValue(formatToolArgContentValue(v)), maxRunes)
+		}
 	}
 	keys := make([]string, 0, len(args))
 	for k := range args {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-
+	if len(keys) == 1 {
+		return capLine(capToolArgValue(formatToolArgContentValue(args[keys[0]])), maxRunes)
+	}
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+"="+formatToolArgValue(args[k]))
+		parts = append(parts, formatToolArgContentValue(args[k]))
 	}
-	line := strings.Join(parts, ", ")
-	if r := []rune(line); maxRunes > 0 && len(r) > maxRunes {
-		line = strings.TrimSpace(string(r[:maxRunes])) + "…"
-	}
-	return line
+	return capLine(strings.Join(parts, " "), maxRunes)
 }
 
-func formatToolArgValue(v any) string {
+func formatToolArgContentValue(v any) string {
 	switch tv := v.(type) {
 	case string:
-		tv = capToolArgValue(tv)
-		// Simple scalars stay bare; anything with whitespace, quotes, or
-		// commas gets quoted so it reads as one token.
-		if strings.ContainsAny(tv, " \t\r\n\",") {
-			return quoteToolArgValue(tv)
-		}
 		return tv
 	case float64, bool:
 		// JSON scalars (the common case after unmarshaling): keep bare.
@@ -104,10 +110,17 @@ func formatToolArgValue(v any) string {
 	default:
 		b, err := json.Marshal(v)
 		if err != nil {
-			return quoteToolArgValue(capToolArgValue(fmt.Sprintf("%v", v)))
+			return fmt.Sprintf("%v", v)
 		}
-		return quoteToolArgValue(capToolArgValue(string(b)))
+		return string(b)
 	}
+}
+
+func capLine(line string, maxRunes int) string {
+	if r := []rune(line); maxRunes > 0 && len(r) > maxRunes {
+		return strings.TrimSpace(string(r[:maxRunes])) + "…"
+	}
+	return line
 }
 
 // capToolArgValue caps a single argument value so one verbose value (a file
@@ -117,12 +130,6 @@ func capToolArgValue(rendered string) string {
 		return strings.TrimSpace(string(r[:maxToolArgValueRunes])) + "…"
 	}
 	return rendered
-}
-
-// quoteToolArgValue wraps a value in quotes so spaces, commas, and quotes stay
-// readable as one token per argument.
-func quoteToolArgValue(rendered string) string {
-	return `"` + strings.ReplaceAll(rendered, `"`, `\"`) + `"`
 }
 
 // FitToolFeedbackMessage keeps tool feedback within a single outbound message.

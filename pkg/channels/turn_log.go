@@ -33,8 +33,8 @@ const (
 )
 
 // TurnLogTool is a single tool-call line inside a collapsible block. Arguments
-// carry the compact `key=value, key="value"` rendering of the call's arguments
-// (see utils.FormatToolArgsCompact); the model's narration never ends up here —
+// carry the content of the call — the value of its most content-like argument
+// (see utils.FormatToolArgsContent); the model's narration never ends up here —
 // it renders as its own text segment between tool blocks.
 type TurnLogTool struct {
 	Name      string
@@ -372,7 +372,7 @@ const (
 	metadataKeyTurnLogToolArguments = "tool_arguments"
 )
 
-// parseToolFeedbackContent extracts the tool name and a compact arguments
+// parseToolFeedbackContent extracts the tool name and the content
 // rendering from the formatted tool feedback message produced by
 // utils.FormatToolFeedbackMessage:
 //
@@ -397,7 +397,7 @@ func parseToolFeedbackContent(content string) TurnLogTool {
 	}
 	tool.Name = first
 
-	// Arguments live in the fenced json preview block; compact them back from
+	// Arguments live in the fenced json preview block; render the content from
 	// the pretty-printed JSON when it parses, otherwise keep the raw preview.
 	var argsLines []string
 	inBlock := false
@@ -414,8 +414,8 @@ func parseToolFeedbackContent(content string) TurnLogTool {
 	if raw := strings.TrimSpace(strings.Join(argsLines, "\n")); raw != "" {
 		var args map[string]any
 		if err := json.Unmarshal([]byte(raw), &args); err == nil {
-			// Compact rendering (empty for an empty object).
-			tool.Arguments = utils.FormatToolArgsCompact(args, maxParsedToolArgsRunes)
+			// Content rendering (empty for an empty object).
+			tool.Arguments = utils.FormatToolArgsContent(args, maxParsedToolArgsRunes)
 		} else {
 			tool.Arguments = raw
 		}
@@ -423,6 +423,6 @@ func parseToolFeedbackContent(content string) TurnLogTool {
 	return tool
 }
 
-// maxParsedToolArgsRunes caps the compact arguments rendering recovered from
+// maxParsedToolArgsRunes caps the content rendering recovered from
 // the feedback content when structured metadata is unavailable.
 const maxParsedToolArgsRunes = 200
