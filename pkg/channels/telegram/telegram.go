@@ -178,6 +178,10 @@ func (c *TelegramChannel) Start(ctx context.Context) error {
 		return c.handleMessage(ctx, &message)
 	}, th.AnyMessage())
 
+	bh.HandleCallbackQuery(func(ctx *th.Context, query telego.CallbackQuery) error {
+		return c.handleCallbackQuery(ctx, query)
+	}, th.AnyCallbackQuery())
+
 	c.SetRunning(true)
 	logger.InfoCF("telegram", "Telegram bot connected", map[string]any{
 		"username": c.bot.Username(),
@@ -276,12 +280,23 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		chunk := queue[0]
 		queue = queue[1:]
 
+		// Inline <button> markup (Bot API 10.3 "buttons inside messages"):
+		// the model embeds buttons directly in its reply. On the rich path
+		// they convert to <tg-button-row> tags Telegram parses natively; on
+		// every other path the tags degrade to their plain labels.
+		richChunk := chunk
+		plainChunk := chunk
+		if strings.Contains(chunk, "<button") {
+			richChunk = convertButtonMarkupForRich(chunk)
+			plainChunk = stripButtonMarkup(chunk)
+		}
+
 		// Rich messages (Bot API 10.1+): Telegram parses raw GFM markdown
 		// itself — native tables, task lists, headings, <details>. Preferred
 		// over our HTML/MarkdownV2 conversion unless disabled or known to be
 		// over rich limits (e.g. >20 table columns).
-		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(chunk) {
-			msgID, err := c.sendRichText(ctx, chatID, threadID, chunk, replyToID)
+		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(richChunk) {
+			msgID, err := c.sendRichText(ctx, chatID, threadID, richChunk, replyToID)
 			if err == nil {
 				messageIDs = append(messageIDs, strconv.Itoa(msgID))
 				replyToID = ""
@@ -295,17 +310,17 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			})
 		}
 
-		content := parseContentWithTables(chunk, useMarkdownV2, tableMode, tableMaxWidth)
+		content := parseContentWithTables(plainChunk, useMarkdownV2, tableMode, tableMaxWidth)
 
 		if len([]rune(content)) > 4096 {
 			if isToolFeedback {
-				fittedChunk := fitToolFeedbackForTelegram(chunk, useMarkdownV2, 4096)
-				if fittedChunk != "" && fittedChunk != chunk {
+				fittedChunk := fitToolFeedbackForTelegram(plainChunk, useMarkdownV2, 4096)
+				if fittedChunk != "" && fittedChunk != plainChunk {
 					queue = append([]string{fittedChunk}, queue...)
 					continue
 				}
 			}
-			runeChunk := []rune(chunk)
+			runeChunk := []rune(plainChunk)
 			ratio := float64(len(runeChunk)) / float64(len([]rune(content)))
 			smallerLen := int(float64(4096) * ratio * 0.95) // 5% safety margin
 
@@ -320,7 +335,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 					threadID:      threadID,
 					content:       content,
 					replyToID:     replyToID,
-					mdFallback:    chunk,
+					mdFallback:    plainChunk,
 					useMarkdownV2: useMarkdownV2,
 				})
 				if err != nil {
@@ -333,10 +348,10 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 
 			// Use the estimated smaller length as a guide for SplitMessage.
 			// SplitMessage will find natural break points (newlines/spaces) and respect code blocks.
-			subChunks := channels.SplitMessage(chunk, smallerLen)
+			subChunks := channels.SplitMessage(plainChunk, smallerLen)
 
 			// Safety fallback: If SplitMessage failed to shorten the chunk, force a manual hard split.
-			if len(subChunks) == 1 && subChunks[0] == chunk {
+			if len(subChunks) == 1 && subChunks[0] == plainChunk {
 				part1 := string(runeChunk[:smallerLen])
 				part2 := string(runeChunk[smallerLen:])
 				subChunks = []string{part1, part2}
@@ -360,7 +375,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			threadID:      threadID,
 			content:       content,
 			replyToID:     replyToID,
-			mdFallback:    chunk,
+			mdFallback:    plainChunk,
 			useMarkdownV2: useMarkdownV2,
 		})
 		if err != nil {
@@ -483,8 +498,18 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		return err
 	}
 	tableMode, tableMaxWidth := c.tableRenderOpts()
-	if c.richEnabled() && !richContentUnsupported(content) {
-		if err := c.editRichMessage(ctx, cid, mid, content); err == nil {
+	// Inline <button> markup: convert for the rich path, strip for the legacy
+	// paths — same treatment as in Send. Without this, Telegram's rich parser
+	// drops <button> elements (and their labels) from the edited placeholder.
+	richContent := content
+	plainContent := content
+	if strings.Contains(content, "<button") {
+		richContent = convertButtonMarkupForRich(content)
+		plainContent = stripButtonMarkup(content)
+	}
+	plainContent = foldTgEmojiTags(plainContent) // legacy paths degrade to alt text
+	if c.richEnabled() && !richContentUnsupported(richContent) {
+		if err := c.editRichMessage(ctx, cid, mid, richContent); err == nil {
 			return nil
 		} else if !richParseFailure(err) {
 			if strings.Contains(err.Error(), "message is not modified") {
@@ -497,7 +522,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 			})
 		}
 	}
-	parsedContent := parseContentWithTables(content, useMarkdownV2, tableMode, tableMaxWidth)
+	parsedContent := parseContentWithTables(plainContent, useMarkdownV2, tableMode, tableMaxWidth)
 	editMsg := tu.EditMessageText(tu.ID(cid), mid, parsedContent)
 	if useMarkdownV2 {
 		editMsg.WithParseMode(telego.ModeMarkdownV2)
@@ -517,7 +542,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		// Network errors or timeouts should NOT trigger a retry with different content.
 		if strings.Contains(err.Error(), "Bad Request") {
 			logParseFailed(err, useMarkdownV2)
-			_, err = c.bot.EditMessageText(ctx, tu.EditMessageText(tu.ID(cid), mid, content))
+			_, err = c.bot.EditMessageText(ctx, tu.EditMessageText(tu.ID(cid), mid, plainContent))
 		}
 	}
 
@@ -998,6 +1023,100 @@ func (c *TelegramChannel) handleMessage(ctx context.Context, message *telego.Mes
 		return c.bufferMediaGroupMessage(ctx, message)
 	}
 	return c.handleMessages(ctx, []*telego.Message{message})
+}
+
+// handleCallbackQuery processes inline keyboard button presses. It answers the
+// callback query (stopping the button spinner) and injects the press into the
+// agent session as a regular inbound message ("[button pressed: ...]") so the
+// LLM can continue the conversation. The keyboard is intentionally left
+// untouched: the user keeps seeing the original question and their choice,
+// and a second press simply routes another press (e.g. a change of mind —
+// the last one wins).
+func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.CallbackQuery) error {
+	data := strings.TrimSpace(query.Data)
+
+	// Answer immediately to stop the spinner on the user's client. Best-effort:
+	// a failed answer must not prevent the press from being routed.
+	answerParams := &telego.AnswerCallbackQueryParams{
+		CallbackQueryID: query.ID,
+		Text:            data,
+	}
+	if err := c.bot.AnswerCallbackQuery(ctx, answerParams); err != nil {
+		logger.DebugCF("telegram", "Failed to answer callback query", map[string]any{
+			"error": err.Error(),
+		})
+	}
+
+	if data == "" {
+		// Nothing to route (button without callback data).
+		return nil
+	}
+
+	chat := query.Message.GetChat()
+	if chat.ID == 0 {
+		return nil
+	}
+
+	user := query.From
+	platformID := strconv.FormatInt(user.ID, 10)
+	sender := bus.SenderInfo{
+		Platform:    "telegram",
+		PlatformID:  platformID,
+		CanonicalID: identity.BuildCanonicalID("telegram", platformID),
+		Username:    user.Username,
+		DisplayName: user.FirstName,
+	}
+
+	chatIDStr := strconv.FormatInt(chat.ID, 10)
+	peerKind := "direct"
+	if chat.Type != "private" {
+		peerKind = "group"
+	}
+
+	// Mirror the inbound-message routing rules: forum topics get a
+	// "chatID/threadID" composite chat ID so each topic keeps its own session.
+	compositeChatID := chatIDStr
+	messageID := 0
+	threadID := 0
+	if query.Message.IsAccessible() {
+		if srcMsg := query.Message.Message(); srcMsg != nil {
+			messageID = srcMsg.MessageID
+			threadID = srcMsg.MessageThreadID
+		}
+	}
+	if chat.IsForum && threadID != 0 {
+		compositeChatID = fmt.Sprintf("%d/%d", chat.ID, threadID)
+	}
+
+	content := fmt.Sprintf("[button pressed: %s]", data)
+
+	metadata := map[string]string{
+		"user_id":     platformID,
+		"username":    user.Username,
+		"first_name":  user.FirstName,
+		"is_group":    fmt.Sprintf("%t", peerKind == "group"),
+		"button_data": data,
+	}
+
+	inboundCtx := bus.InboundContext{
+		Channel:   c.Name(),
+		ChatID:    compositeChatID,
+		ChatType:  peerKind,
+		SenderID:  platformID,
+		MessageID: strconv.Itoa(messageID),
+		Raw:       metadata,
+	}
+	if threadID != 0 {
+		inboundCtx.TopicID = strconv.Itoa(threadID)
+	}
+
+	logger.DebugCF("telegram", "Button press received", map[string]any{
+		"sender_id": sender.CanonicalID,
+		"chat_id":   compositeChatID,
+		"data":      data,
+	})
+
+	return c.HandleMessageWithContext(c.ctx, compositeChatID, content, nil, inboundCtx, sender)
 }
 
 func (c *TelegramChannel) bufferMediaGroupMessage(ctx context.Context, message *telego.Message) error {
@@ -1819,10 +1938,10 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 			ChatID:          s.chatID,
 			MessageThreadID: s.threadID,
 			DraftID:         s.draftID,
-			RichMessage:     telego.InputRichMessage{Markdown: content},
+			RichMessage:     telego.InputRichMessage{Markdown: convertButtonMarkupForRich(content)},
 		})
 	} else {
-		htmlContent := parseContentWithTables(content, false, tableModeAuto, defaultTableMaxWidth)
+		htmlContent := parseContentWithTables(stripButtonMarkup(content), false, tableModeAuto, defaultTableMaxWidth)
 		err = s.bot.SendMessageDraft(ctx, &telego.SendMessageDraftParams{
 			ChatID:          s.chatID,
 			MessageThreadID: s.threadID,
@@ -1849,7 +1968,7 @@ func (s *telegramStreamer) Finalize(ctx context.Context, content string) error {
 		_, err := s.bot.SendRichMessage(ctx, &telego.SendRichMessageParams{
 			ChatID:          tu.ID(s.chatID),
 			MessageThreadID: s.threadID,
-			RichMessage:     telego.InputRichMessage{Markdown: content},
+			RichMessage:     telego.InputRichMessage{Markdown: convertButtonMarkupForRich(content)},
 		})
 		if err == nil {
 			s.Cancel(ctx)
@@ -1864,7 +1983,7 @@ func (s *telegramStreamer) Finalize(ctx context.Context, content string) error {
 		})
 	}
 
-	htmlContent := parseContentWithTables(content, false, tableModeAuto, defaultTableMaxWidth)
+	htmlContent := parseContentWithTables(stripButtonMarkup(content), false, tableModeAuto, defaultTableMaxWidth)
 	tgMsg := tu.Message(tu.ID(s.chatID), htmlContent)
 	tgMsg.MessageThreadID = s.threadID
 	tgMsg.ParseMode = telego.ModeHTML

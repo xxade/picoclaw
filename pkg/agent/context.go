@@ -337,6 +337,11 @@ Each part separated by the marker will be sent as an independent message.`,
 		})
 	}
 
+	// NOTE: channel-specific parts (e.g. telegram buttons) are appended in
+	// buildSystemPromptForRequest instead of here: the static prompt cache is
+	// shared across channels, so anything channel-dependent must stay out of
+	// the cached baseline.
+
 	stack.Seal()
 	return stack.Parts()
 }
@@ -395,9 +400,11 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 		!req.SuppressToolUseRule &&
 		len(req.AllowedSkills) == 0 &&
 		len(req.AllowedTools) == 0
+	var staticPrompt string
+	var blocks []providers.ContentBlock
 	if useDefaultCache {
-		staticPrompt := cb.BuildSystemPromptWithCache()
-		return staticPrompt, []providers.ContentBlock{
+		staticPrompt = cb.BuildSystemPromptWithCache()
+		blocks = []providers.ContentBlock{
 			promptContentBlock(PromptPart{
 				ID:      "kernel.static",
 				Layer:   PromptLayerKernel,
@@ -406,23 +413,64 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 				Content: staticPrompt,
 			}, &providers.CacheControl{Type: "ephemeral"}),
 		}
+	} else {
+		parts := cb.buildSystemPromptParts(systemPromptBuildOptions{
+			IncludeSkillCatalog: !req.SuppressSkillContext,
+			IncludeToolUseRule:  !req.SuppressToolUseRule,
+			AllowedSkills:       req.AllowedSkills,
+			AllowedTools:        req.AllowedTools,
+		})
+		staticPrompt = renderPromptPartsLegacy(parts)
+		blocks = make([]providers.ContentBlock, 0, len(parts))
+		for _, part := range parts {
+			if strings.TrimSpace(part.Content) == "" {
+				continue
+			}
+			blocks = append(blocks, promptContentBlock(part, cacheControlForPromptPart(part)))
+		}
 	}
 
-	parts := cb.buildSystemPromptParts(systemPromptBuildOptions{
-		IncludeSkillCatalog: !req.SuppressSkillContext,
-		IncludeToolUseRule:  !req.SuppressToolUseRule,
-		AllowedSkills:       req.AllowedSkills,
-		AllowedTools:        req.AllowedTools,
-	})
-	staticPrompt := renderPromptPartsLegacy(parts)
-	blocks := make([]providers.ContentBlock, 0, len(parts))
-	for _, part := range parts {
-		if strings.TrimSpace(part.Content) == "" {
-			continue
+	// Channel-specific output policy parts (telegram buttons) are appended on
+	// top of the shared static prompt so they are never baked into the
+	// channel-agnostic system prompt cache.
+	if channelPart, ok := channelSpecificPromptPart(req.Channel); ok {
+		if strings.TrimSpace(staticPrompt) == "" {
+			staticPrompt = channelPart.Content
+		} else {
+			staticPrompt = strings.TrimRight(staticPrompt, "\n") + "\n\n---\n\n" + channelPart.Content
 		}
-		blocks = append(blocks, promptContentBlock(part, cacheControlForPromptPart(part)))
+		blocks = append(blocks, promptContentBlock(channelPart, cacheControlForPromptPart(channelPart)))
 	}
 	return staticPrompt, blocks
+}
+
+// channelSpecificPromptPart returns the output-policy part that is only valid
+// for the given channel, or false when the channel needs no extra guidance.
+func channelSpecificPromptPart(channel string) (PromptPart, bool) {
+	if channel != "telegram" {
+		return PromptPart{}, false
+	}
+	// Telegram inline buttons (Bot API 10.3 "buttons inside messages").
+	return PromptPart{
+		ID:     "context.output_policy.telegram_buttons",
+		Layer:  PromptLayerContext,
+		Slot:   PromptSlotOutput,
+		Source: PromptSource{ID: PromptSourceOutputPolicy, Name: "telegram_buttons"},
+		Title:  "telegram buttons",
+		Content: `# TELEGRAM BUTTONS
+You can attach interactive buttons to your Telegram replies with inline <button> tags:
+
+<button data="order_yes" style="success">Да, заказывай</button> <button data="order_no" style="danger">Нет</button>
+
+Rules:
+- Each button needs exactly one action: data="..." (payload returned to you when pressed, 1-64 bytes) or url="..." (link to open).
+- Optional style: primary, success, danger, or link (sets the button color).
+- Buttons on the same line form one row; put each row on its own line. Max 8 buttons per row, max 10 rows.
+- Optional align="left|center|right" on any button in a row aligns the whole row (default left).
+- Use buttons only when a quick tap genuinely helps (yes/no, choices, one-tap actions); don't spam them.`,
+		Stable: true,
+		Cache:  PromptCacheEphemeral,
+	}, true
 }
 
 func (cb *ContextBuilder) buildSkillsSummary(allowed []string) string {

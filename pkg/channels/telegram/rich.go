@@ -91,7 +91,10 @@ func (c *TelegramChannel) editRichMessage(ctx context.Context, chatID int64, mes
 
 // richParseFailure reports whether err looks like Telegram rejecting the
 // rich message content (as opposed to a network/permission problem, where a
-// legacy retry would fail too or shouldn't be attempted at all).
+// legacy retry would fail too or shouldn't be attempted at all). Button
+// content errors (BUTTON_URL_INVALID, BUTTON_DATA_INVALID, ...) count as
+// parse failures too: the legacy path strips buttons to plain labels, so the
+// message still gets delivered instead of being retried until it gives up.
 func richParseFailure(err error) bool {
 	if err == nil {
 		return false
@@ -100,7 +103,7 @@ func richParseFailure(err error) bool {
 	if !strings.Contains(msg, "Bad Request") {
 		return false
 	}
-	for _, marker := range []string{"RICH_MESSAGE", "rich message"} {
+	for _, marker := range []string{"RICH_MESSAGE", "rich message", "BUTTON"} {
 		if strings.Contains(msg, marker) {
 			return true
 		}

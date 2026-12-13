@@ -131,7 +131,10 @@ func TestRichFormatEnabledDefault(t *testing.T) {
 func TestRichParseFailureClassification(t *testing.T) {
 	assert.True(t, richParseFailure(errStr("telego: sendRichMessage: ... Bad Request: RICH_MESSAGE_TABLE_COLS_TOO_MANY")))
 	assert.True(t, richParseFailure(errStr("api: 400 \"Bad Request: rich message must be non-empty\"")))
+	assert.True(t, richParseFailure(errStr("telego: sendRichMessage: api: 400 \"Bad Request: BUTTON_URL_INVALID\"")))
+	assert.True(t, richParseFailure(errStr("api: 400 \"Bad Request: BUTTON_DATA_INVALID\"")))
 	assert.False(t, richParseFailure(errStr("fasthttp do request: lookup api.telegram.org: i/o timeout")))
+	assert.False(t, richParseFailure(errStr("api: 400 \"Bad Request: chat not found\"")))
 	assert.False(t, richParseFailure(nil))
 }
 

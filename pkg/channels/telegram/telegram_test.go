@@ -1750,3 +1750,112 @@ func testMediaGroupMessage(mediaGroupID string) telego.Message {
 		MediaGroupID: mediaGroupID,
 	}
 }
+
+func newCallbackTestChannel(t *testing.T, caller *stubCaller) (*bus.MessageBus, *TelegramChannel) {
+	t.Helper()
+
+	bot, err := telego.NewBot(testToken,
+		telego.WithAPICaller(caller),
+		telego.WithRequestConstructor(&stubConstructor{}),
+		telego.WithDiscardLogger(),
+	)
+	require.NoError(t, err)
+
+	messageBus := bus.NewMessageBus()
+	base := channels.NewBaseChannel("telegram", nil, messageBus, nil,
+		channels.WithMaxMessageLength(4000),
+	)
+	base.SetRunning(true)
+
+	richOff := false
+	return messageBus, &TelegramChannel{
+		BaseChannel: base,
+		bot:         bot,
+		chatIDs:     make(map[string]int64),
+		bc:          &config.Channel{Type: config.ChannelTelegram, Enabled: true},
+		tgCfg:       &config.TelegramSettings{RichFormat: &richOff},
+		progress:    channels.NewToolFeedbackAnimator(nil),
+		ctx:         context.Background(),
+	}
+}
+
+func TestHandleCallbackQuery_PublishesButtonPress(t *testing.T) {
+	var answeredID string
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			switch {
+			case strings.Contains(url, "answerCallbackQuery"):
+				var params map[string]any
+				require.NoError(t, json.Unmarshal(data.BodyRaw, &params))
+				answeredID, _ = params["callback_query_id"].(string)
+				return &ta.Response{Ok: true}, nil
+			case strings.Contains(url, "editMessageReplyMarkup"):
+				t.Errorf("keyboard must be left untouched after a press, got editMessageReplyMarkup")
+				return &ta.Response{Ok: true}, nil
+			default:
+				t.Fatalf("unexpected API call: %s", url)
+				return nil, nil
+			}
+		},
+	}
+	messageBus, ch := newCallbackTestChannel(t, caller)
+
+	srcMsg := &telego.Message{
+		MessageID: 42,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+	}
+	query := telego.CallbackQuery{
+		ID:      "cb-1",
+		From:    telego.User{ID: 789, FirstName: "User", Username: "user"},
+		Message: srcMsg,
+		Data:    "order:yes",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+	assert.Equal(t, "cb-1", answeredID, "callback query should be answered")
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, "[button pressed: order:yes]", inbound.Content)
+		assert.Equal(t, "12345", inbound.ChatID)
+		assert.Equal(t, "789", inbound.SenderID)
+		assert.Equal(t, "telegram:789", inbound.Sender.CanonicalID)
+		assert.Equal(t, "order:yes", inbound.Context.Raw["button_data"])
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound button-press message")
+	}
+}
+
+func TestHandleCallbackQuery_ForumTopicUsesCompositeChatID(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	messageBus, ch := newCallbackTestChannel(t, caller)
+
+	srcMsg := &telego.Message{
+		MessageID: 7,
+		Chat:      telego.Chat{ID: -100123, Type: "supergroup", IsForum: true},
+	}
+	srcMsg.MessageThreadID = 5
+	query := telego.CallbackQuery{
+		ID:      "cb-2",
+		From:    telego.User{ID: 789, FirstName: "User"},
+		Message: srcMsg,
+		Data:    "confirm",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, "-100123/5", inbound.ChatID)
+		assert.Equal(t, "group", inbound.Context.ChatType)
+		assert.Equal(t, "5", inbound.Context.TopicID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound button-press message")
+	}
+}
