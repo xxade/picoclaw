@@ -9,6 +9,13 @@ import (
 
 const toolFeedbackAnimationInterval = 3 * time.Second
 
+// toolFeedbackEntryTTL bounds the lifetime of a tracked feedback message.
+// Without it, a turn that ends without a final answer (error, abort) leaves
+// the animation goroutine running forever and a stale entry that the next
+// turn's first message can be edited into — the "previous answer replaced"
+// bug. Entries older than the TTL are treated as gone.
+const toolFeedbackEntryTTL = 10 * time.Minute
+
 const initialToolFeedbackAnimationFrame = ""
 
 var toolFeedbackAnimationFrames = []string{"..", "."}
@@ -28,8 +35,14 @@ func MaxToolFeedbackAnimationFrameLength() int {
 type toolFeedbackAnimationState struct {
 	messageID   string
 	baseContent string
+	createdAt   time.Time
 	stop        chan struct{}
 	done        chan struct{}
+}
+
+// expired reports whether the entry outlived toolFeedbackEntryTTL.
+func (s *toolFeedbackAnimationState) expired() bool {
+	return !s.createdAt.IsZero() && time.Since(s.createdAt) > toolFeedbackEntryTTL
 }
 
 type ToolFeedbackAnimator struct {
@@ -54,7 +67,7 @@ func (a *ToolFeedbackAnimator) Current(chatID string) (string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry, ok := a.entries[chatID]
-	if !ok || strings.TrimSpace(entry.messageID) == "" {
+	if !ok || strings.TrimSpace(entry.messageID) == "" || entry.expired() {
 		return "", false
 	}
 	return entry.messageID, true
@@ -74,6 +87,7 @@ func (a *ToolFeedbackAnimator) Record(chatID, messageID, content string) {
 	entry := &toolFeedbackAnimationState{
 		messageID:   messageID,
 		baseContent: content,
+		createdAt:   time.Now(),
 		stop:        make(chan struct{}),
 		done:        make(chan struct{}),
 	}
@@ -103,7 +117,8 @@ func (a *ToolFeedbackAnimator) Take(chatID string) (string, string, bool) {
 		return "", "", false
 	}
 	entry := a.detach(chatID)
-	if entry == nil || strings.TrimSpace(entry.messageID) == "" {
+	if entry == nil || strings.TrimSpace(entry.messageID) == "" || entry.expired() {
+		stopToolFeedbackAnimation(entry)
 		return "", "", false
 	}
 	stopToolFeedbackAnimation(entry)
@@ -173,6 +188,12 @@ func (a *ToolFeedbackAnimator) run(chatID string, entry *toolFeedbackAnimationSt
 		case <-entry.stop:
 			return
 		case <-ticker.C:
+			if entry.expired() {
+				// The tracked message is stale (its turn ended without a
+				// final answer): stop animating it instead of editing a
+				// dead message forever.
+				return
+			}
 			if a.editFn == nil {
 				continue
 			}
