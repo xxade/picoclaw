@@ -448,9 +448,6 @@ func (c *turnLogIntegrationChannel) RenderTurnLog(segments []TurnLogSegment) str
 			continue
 		}
 		if text := strings.TrimSpace(seg.Text); text != "" {
-			if seg.Final {
-				b.WriteString("✅ ")
-			}
 			b.WriteString(text)
 			b.WriteString("\n\n")
 		}

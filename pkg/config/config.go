@@ -422,7 +422,7 @@ type ToolFeedbackConfig struct {
 
 // TurnLogConfig configures the growing turn-log message: a turn's tool calls,
 // narration, and final answer accumulate into a single message that grows by
-// editing (collapsible tool blocks, plain narration, ✅ final answer). When
+// editing (collapsible tool blocks, plain narration, plain final answer). When
 // the message would exceed the channel limit, the chain rolls over to a new
 // message.
 type TurnLogConfig struct {

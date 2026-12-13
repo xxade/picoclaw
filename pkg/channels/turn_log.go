@@ -46,7 +46,9 @@ type TurnLogSegment struct {
 	Kind  TurnLogSegmentKind
 	Text  string        // TurnLogSegmentText: markdown paragraph
 	Tools []TurnLogTool // TurnLogSegmentTools: tool lines
-	Final bool          // text segment holding the final answer (renderer marks it ✅)
+	// Final marks the segment that carries the final answer; renderers use it
+	// to hide the Working footer (no decorative prefix is added).
+	Final bool
 }
 
 // TurnLogRenderer renders log segments into channel-native message content.

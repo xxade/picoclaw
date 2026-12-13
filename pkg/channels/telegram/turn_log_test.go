@@ -69,7 +69,7 @@ func TestRenderTurnLogRichNarrationBetweenBlocks(t *testing.T) {
 	}
 }
 
-func TestRenderTurnLogRichFinalPrefixAndButtons(t *testing.T) {
+func TestRenderTurnLogRichFinalButtons(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{
 			Kind:  channels.TurnLogSegmentText,
@@ -78,8 +78,11 @@ func TestRenderTurnLogRichFinalPrefixAndButtons(t *testing.T) {
 		},
 	}
 	got := renderTurnLogRich(segments, "")
-	if !strings.HasPrefix(got, "✅ ") {
-		t.Fatalf("final segment must start with ✅, got %q", got)
+	if !strings.HasPrefix(got, "Готово!") {
+		t.Fatalf("final segment must start with the plain answer text, got %q", got)
+	}
+	if strings.Contains(got, "✅") {
+		t.Fatalf("final segment must not carry a ✅ prefix, got %q", got)
 	}
 	if strings.Contains(got, "<button") {
 		t.Fatalf("button markup must be converted, got %q", got)
@@ -142,8 +145,11 @@ func TestRenderTurnLogPlain(t *testing.T) {
 	if !strings.Contains(got, "  a — idx=1") {
 		t.Fatalf("plain tool line missing, got %q", got)
 	}
-	if !strings.Contains(got, "✅ ") {
-		t.Fatalf("plain final must carry ✅, got %q", got)
+	if !strings.Contains(got, "ответ") {
+		t.Fatalf("plain final missing, got %q", got)
+	}
+	if strings.Contains(got, "✅") {
+		t.Fatalf("plain final must not carry a ✅ prefix, got %q", got)
 	}
 	if strings.Contains(got, "<button") {
 		t.Fatalf("plain final must strip button markup, got %q", got)
@@ -194,7 +200,7 @@ func TestRenderTurnLogRichWorkingFooterHiddenOnFinal(t *testing.T) {
 
 // A turn that ends with handled tool delivery (send_file) has no final text;
 // the agent publishes an empty final segment purely as the finalization
-// signal. It must hide the Working footer and not add a stray ✅ paragraph.
+// signal. It must hide the Working footer and not render a stray paragraph.
 func TestRenderTurnLogRichEmptyFinalHidesFooterWithoutParagraph(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "send_file"}}},

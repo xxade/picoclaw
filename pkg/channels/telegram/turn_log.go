@@ -19,7 +19,7 @@ import (
 //     with each call as a bulleted list entry: the tool name in bold italics
 //     and its content in monospace inline code (no JSON wrapper, no emojis),
 //   - narration renders as plain paragraphs,
-//   - the final answer renders with a ✅ prefix and native tg-button-row
+//   - the final answer renders as a plain paragraph with native tg-button-row
 //     buttons,
 //   - the "Thinking…" placeholder is replaced by the first flush (the manager
 //     adopts it as the log's message).
@@ -121,10 +121,9 @@ func isTurnLogMessageGone(err error) bool {
 
 // renderTurnLogRich renders segments as Bot API rich message markdown:
 // consecutive tool segments merge into one collapsible block, narration and
-// the final answer are plain paragraphs, the final answer gets a ✅ prefix
-// and its inline <button> markup becomes tg-button-row. workingFooter (a
-// "Working" line with a custom emoji) closes the log while no final answer
-// has arrived yet.
+// the final answer are plain paragraphs, the final answer's inline <button>
+// markup becomes tg-button-row. workingFooter (a "Working" line with a custom
+// emoji) closes the log while no final answer has arrived yet.
 func renderTurnLogRich(segments []channels.TurnLogSegment, workingFooter string) string {
 	var b strings.Builder
 	i := 0
@@ -136,11 +135,8 @@ func renderTurnLogRich(segments []channels.TurnLogSegment, workingFooter string)
 			continue
 		}
 		if text := strings.TrimSpace(seg.Text); text != "" {
-			if seg.Final {
-				b.WriteString("✅ ")
-				if strings.Contains(text, "<button") {
-					text = convertButtonMarkupForRich(text)
-				}
+			if seg.Final && strings.Contains(text, "<button") {
+				text = convertButtonMarkupForRich(text)
 			}
 			b.WriteString(text)
 			b.WriteString("\n\n")
@@ -155,8 +151,8 @@ func renderTurnLogRich(segments []channels.TurnLogSegment, workingFooter string)
 }
 
 // renderTurnLogPlain renders segments without rich markdown: tool chains
-// become a "Used N tool(s)" header with indented lines, the final answer
-// gets a ✅ prefix and its button markup degrades to plain labels.
+// become a "Used N tool(s)" header with indented lines, the final answer's
+// button markup degrades to plain labels.
 func renderTurnLogPlain(segments []channels.TurnLogSegment, workingFooter string) string {
 	var b strings.Builder
 	i := 0
@@ -180,11 +176,8 @@ func renderTurnLogPlain(segments []channels.TurnLogSegment, workingFooter string
 			continue
 		}
 		if text := strings.TrimSpace(seg.Text); text != "" {
-			if seg.Final {
-				if strings.Contains(text, "<button") {
-					text = stripButtonMarkup(text)
-				}
-				text = "✅ " + text
+			if seg.Final && strings.Contains(text, "<button") {
+				text = stripButtonMarkup(text)
 			}
 			b.WriteString(text)
 			b.WriteString("\n\n")
