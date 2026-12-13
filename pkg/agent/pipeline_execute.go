@@ -216,8 +216,8 @@ toolLoop:
 							outboundTurnMessageOptions{
 								kind: messageKindToolFeedback,
 								raw: map[string]string{
-									metadataKeyTurnLogToolName:        toolName,
-									metadataKeyTurnLogToolDescription: toolFeedbackExplanation,
+									metadataKeyTurnLogToolName:      toolName,
+									metadataKeyTurnLogToolArguments: utils.FormatToolArgsCompact(toolArgs, toolFeedbackMaxLen),
 								},
 							},
 						))
@@ -514,8 +514,8 @@ toolLoop:
 				outboundTurnMessageOptions{
 					kind: messageKindToolFeedback,
 					raw: map[string]string{
-						metadataKeyTurnLogToolName:        toolName,
-						metadataKeyTurnLogToolDescription: toolFeedbackExplanation,
+						metadataKeyTurnLogToolName:      toolName,
+						metadataKeyTurnLogToolArguments: utils.FormatToolArgsCompact(toolArgs, toolFeedbackMaxLen),
 					},
 				},
 			))
