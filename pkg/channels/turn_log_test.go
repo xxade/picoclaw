@@ -290,40 +290,55 @@ func TestTurnLogConcurrentAppendsKeepAllSegments(t *testing.T) {
 }
 
 func TestParseToolFeedbackContent(t *testing.T) {
-	content := "🔧 `rostics_api`\nСмотрю комбо в Ростике\n```json\n{\"combo\": \"double\"}\n```"
+	content := "🔧 `rostics_api`\nСмотрю комбо в Ростике\n```json\n{\n  \"combo\": \"double\"\n}\n```"
 	tool := parseToolFeedbackContent(content)
 	if tool.Name != "rostics_api" {
 		t.Fatalf("name = %q, want rostics_api", tool.Name)
 	}
-	if tool.Description != "Смотрю комбо в Ростике" {
-		t.Fatalf("description = %q, want the explanation line", tool.Description)
+	// The explanation body is the model's narration: it must NOT end up on the
+	// tool line. Arguments are compacted back from the json preview; simple
+	// scalar values stay bare.
+	if tool.Arguments != `combo=double` {
+		t.Fatalf("arguments = %q, want compact combo=double", tool.Arguments)
 	}
 }
 
 func TestParseToolFeedbackContentNameOnly(t *testing.T) {
 	tool := parseToolFeedbackContent("🔧 `web_search`")
-	if tool.Name != "web_search" || tool.Description != "" {
-		t.Fatalf("got %+v, want name=web_search with empty description", tool)
+	if tool.Name != "web_search" || tool.Arguments != "" {
+		t.Fatalf("got %+v, want name=web_search with empty arguments", tool)
 	}
 }
 
 func TestParseToolFeedbackContentNoEmoji(t *testing.T) {
 	// Structured metadata is preferred, but the parser must also handle
-	// feedback without the wrench emoji.
+	// feedback without the wrench emoji. Narration-only bodies are ignored.
 	tool := parseToolFeedbackContent("`memory`\nзаписываю выбор")
-	if tool.Name != "memory" || tool.Description != "записываю выбор" {
+	if tool.Name != "memory" || tool.Arguments != "" {
 		t.Fatalf("got %+v", tool)
+	}
+}
+
+func TestParseToolFeedbackContentBrokenJSON(t *testing.T) {
+	// Truncated previews (over the feedback length limit) do not parse: keep
+	// the raw block so information is not dropped.
+	tool := parseToolFeedbackContent("🔧 `exec`\n```json\n{\"command\": \"un")
+	if tool.Name != "exec" {
+		t.Fatalf("name = %q", tool.Name)
+	}
+	if !strings.Contains(tool.Arguments, "command") {
+		t.Fatalf("arguments = %q, want raw preview", tool.Arguments)
 	}
 }
 
 func TestTurnLogSegmentForMessagePrefersStructuredRaw(t *testing.T) {
 	msg := bus.OutboundMessage{
-		Content: "🔧 `fallback`\nparsed description",
+		Content: "🔧 `fallback`\nparsed narration",
 		Context: bus.InboundContext{
 			Raw: map[string]string{
-				"message_kind":                    "tool_feedback",
-				metadataKeyTurnLogToolName:        "structured_name",
-				metadataKeyTurnLogToolDescription: "structured description",
+				"message_kind":                  "tool_feedback",
+				metadataKeyTurnLogToolName:      "structured_name",
+				metadataKeyTurnLogToolArguments: `q="structured"`,
 			},
 		},
 	}
@@ -331,8 +346,8 @@ func TestTurnLogSegmentForMessagePrefersStructuredRaw(t *testing.T) {
 	if seg.Kind != TurnLogSegmentTools {
 		t.Fatalf("kind = %v, want tools", seg.Kind)
 	}
-	if len(seg.Tools) != 1 || seg.Tools[0].Name != "structured_name" {
-		t.Fatalf("tools = %+v, want structured name", seg.Tools)
+	if len(seg.Tools) != 1 || seg.Tools[0].Name != "structured_name" || seg.Tools[0].Arguments != `q="structured"` {
+		t.Fatalf("tools = %+v, want structured name+arguments", seg.Tools)
 	}
 }
 
@@ -347,7 +362,9 @@ func TestTurnLogSegmentForMessageParsesWhenRawMissing(t *testing.T) {
 	if seg.Kind != TurnLogSegmentTools {
 		t.Fatalf("kind = %v, want tools", seg.Kind)
 	}
-	if len(seg.Tools) != 1 || seg.Tools[0].Name != "memory" || seg.Tools[0].Description != "записываю выбор" {
+	// The narration body is ignored and an empty json object yields no
+	// arguments: the line carries the name only.
+	if len(seg.Tools) != 1 || seg.Tools[0].Name != "memory" || seg.Tools[0].Arguments != "" {
 		t.Fatalf("tools = %+v", seg.Tools)
 	}
 }

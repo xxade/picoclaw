@@ -18,7 +18,7 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 		{
 			Kind: channels.TurnLogSegmentTools,
 			Tools: []channels.TurnLogTool{
-				{Name: "rostics_api", Description: "смотрю комбо"},
+				{Name: "rostics_api", Arguments: `combo="double"`},
 			},
 		},
 	}
@@ -29,8 +29,8 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 	if !strings.Contains(got, "<summary>Used 1 tool</summary>") {
 		t.Fatalf("single tool summary wrong, got %q", got)
 	}
-	if !strings.Contains(got, "*rostics_api — смотрю комбо*") {
-		t.Fatalf("tool line must be fully italicized, got %q", got)
+	if !strings.Contains(got, `*rostics\_api — combo="double"*`) {
+		t.Fatalf("tool line must be fully italicized (underscores escaped), got %q", got)
 	}
 	if strings.Contains(got, "🔧") {
 		t.Fatalf("tool lines must not carry emojis, got %q", got)
@@ -40,7 +40,7 @@ func TestRenderTurnLogRichToolBlock(t *testing.T) {
 func TestRenderTurnLogRichGroupsConsecutiveToolSegments(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "web_search"}}},
-		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "memory", Description: "запись"}}},
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "memory", Arguments: `key="запись"`}}},
 	}
 	got := renderTurnLogRich(segments, "")
 	if strings.Count(got, "<details>") != 1 {
@@ -88,18 +88,18 @@ func TestRenderTurnLogRichFinalPrefixAndButtons(t *testing.T) {
 
 func TestRenderTurnLogRichEscapesAsterisksInToolLines(t *testing.T) {
 	segments := []channels.TurnLogSegment{
-		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "we*ird", Description: "a*b"}}},
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "we*ird", Arguments: "a*b_c`d"}}},
 	}
 	got := renderTurnLogRich(segments, "")
-	if !strings.Contains(got, `we\*ird — a\*b`) {
-		t.Fatalf("asterisks must be escaped inside italic lines, got %q", got)
+	if !strings.Contains(got, "we\\*ird — a\\*b\\_c\\`d") {
+		t.Fatalf("markdown-significant characters must be escaped inside italic lines, got %q", got)
 	}
 }
 
 func TestRenderTurnLogRichTruncatesLongDescriptions(t *testing.T) {
-	long := strings.Repeat("д", maxTurnLogToolDescRunes+100)
+	long := strings.Repeat("д", maxTurnLogToolLineRunes+100)
 	segments := []channels.TurnLogSegment{
-		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "tool", Description: long}}},
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "tool", Arguments: long}}},
 	}
 	got := renderTurnLogRich(segments, "")
 	if !strings.Contains(got, "…") {
@@ -112,7 +112,7 @@ func TestRenderTurnLogRichTruncatesLongDescriptions(t *testing.T) {
 
 func TestRenderTurnLogPlain(t *testing.T) {
 	segments := []channels.TurnLogSegment{
-		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "a", Description: "первый"}}},
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "a", Arguments: "idx=1"}}},
 		{Kind: channels.TurnLogSegmentText, Text: "озвучка"},
 		{
 			Kind:  channels.TurnLogSegmentText,
@@ -124,7 +124,7 @@ func TestRenderTurnLogPlain(t *testing.T) {
 	if !strings.Contains(got, "Used 1 tool") {
 		t.Fatalf("plain summary missing, got %q", got)
 	}
-	if !strings.Contains(got, "  a — первый") {
+	if !strings.Contains(got, "  a — idx=1") {
 		t.Fatalf("plain tool line missing, got %q", got)
 	}
 	if !strings.Contains(got, "✅ ") {

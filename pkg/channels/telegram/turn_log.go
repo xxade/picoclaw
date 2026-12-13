@@ -23,9 +23,9 @@ import (
 //   - the "Thinking…" placeholder is replaced by the first flush (the manager
 //     adopts it as the log's message).
 
-// maxTurnLogToolDescRunes caps a single tool description line so one verbose
-// explanation cannot dominate the collapsible block.
-const maxTurnLogToolDescRunes = 200
+// maxTurnLogToolLineRunes caps a single tool line (name + arguments) so one
+// verbose call cannot dominate the collapsible block.
+const maxTurnLogToolLineRunes = 200
 
 // RenderTurnLog implements channels.TurnLogRenderer. Rich markdown is
 // preferred (native <details>, italics, tg-button-row); when the rich
@@ -245,28 +245,33 @@ func turnLogToolsSummary(count int) string {
 	return fmt.Sprintf("Used %d tools", count)
 }
 
-// formatTurnLogToolLine joins name and description with an em dash, capping
-// the description length.
+// formatTurnLogToolLine joins the tool name and its compact arguments with an
+// em dash, capping the whole line. The model's narration is never part of this
+// line — it renders as its own paragraph between tool blocks.
 func formatTurnLogToolLine(tool channels.TurnLogTool) string {
 	line := strings.TrimSpace(tool.Name)
-	desc := strings.TrimSpace(tool.Description)
-	if r := []rune(desc); len(r) > maxTurnLogToolDescRunes {
-		desc = strings.TrimSpace(string(r[:maxTurnLogToolDescRunes])) + "…"
+	args := strings.TrimSpace(tool.Arguments)
+	if r := []rune(args); len(r) > maxTurnLogToolLineRunes {
+		args = strings.TrimSpace(string(r[:maxTurnLogToolLineRunes])) + "…"
 	}
 	switch {
-	case line != "" && desc != "":
-		line += " — " + desc
-	case desc != "":
-		line = desc
+	case line != "" && args != "":
+		line += " — " + args
+	case args != "":
+		line = args
 	}
 	return line
 }
 
-// escapeTurnLogMarkdown escapes asterisks so a tool name or description
-// cannot break the surrounding italic span.
+// escapeTurnLogMarkdown escapes markdown-significant characters so a tool name
+// or argument value cannot break the surrounding italic span or start inline
+// code / bold / italics inside it.
 func escapeTurnLogMarkdown(line string) string {
-	if !strings.Contains(line, "*") {
+	if !strings.ContainsAny(line, "\\*_`") {
 		return line
 	}
-	return strings.ReplaceAll(line, "*", "\\*")
+	line = strings.ReplaceAll(line, `\`, `\\`)
+	line = strings.ReplaceAll(line, "*", `\*`)
+	line = strings.ReplaceAll(line, "_", `\_`)
+	return strings.ReplaceAll(line, "`", "\\`")
 }

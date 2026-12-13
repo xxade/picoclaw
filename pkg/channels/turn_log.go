@@ -4,12 +4,14 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // Turn log: a single growing message per chat that accumulates the agent's
@@ -30,10 +32,13 @@ const (
 	TurnLogSegmentTools
 )
 
-// TurnLogTool is a single tool-call line inside a collapsible block.
+// TurnLogTool is a single tool-call line inside a collapsible block. Arguments
+// carry the compact `key=value, key="value"` rendering of the call's arguments
+// (see utils.FormatToolArgsCompact); the model's narration never ends up here —
+// it renders as its own text segment between tool blocks.
 type TurnLogTool struct {
-	Name        string
-	Description string
+	Name      string
+	Arguments string
 }
 
 // TurnLogSegment is one appended chunk of the growing log message.
@@ -330,19 +335,20 @@ func (tl *turnLog) renderedLenWithLocked(seg TurnLogSegment) int {
 
 // turnLogSegmentForMessage classifies an outbound message into a turn log
 // segment. Tool feedback prefers structured metadata (tool_name /
-// tool_description in Context.Raw) and falls back to parsing the formatted
-// feedback content.
+// tool_arguments in Context.Raw) and falls back to parsing the formatted
+// feedback content. The model's narration is never part of a tool line: it
+// arrives as its own (text) message and renders as a paragraph.
 func turnLogSegmentForMessage(msg bus.OutboundMessage) TurnLogSegment {
 	if outboundMessageIsToolFeedback(msg) {
 		var tool TurnLogTool
 		if msg.Context.Raw != nil {
 			tool.Name = strings.TrimSpace(msg.Context.Raw[metadataKeyTurnLogToolName])
-			tool.Description = strings.TrimSpace(msg.Context.Raw[metadataKeyTurnLogToolDescription])
+			tool.Arguments = strings.TrimSpace(msg.Context.Raw[metadataKeyTurnLogToolArguments])
 		}
-		if tool.Name == "" && tool.Description == "" {
+		if tool.Name == "" && tool.Arguments == "" {
 			tool = parseToolFeedbackContent(msg.Content)
 		}
-		if tool.Name == "" && tool.Description == "" {
+		if tool.Name == "" && tool.Arguments == "" {
 			// Unparseable feedback: keep it as a plain paragraph rather than
 			// dropping information.
 			return TurnLogSegment{Kind: TurnLogSegmentText, Text: msg.Content}
@@ -362,18 +368,22 @@ func turnLogSegmentForMessage(msg bus.OutboundMessage) TurnLogSegment {
 const (
 	// Metadata keys the agent attaches to tool feedback messages so channels
 	// can render structured tool info without parsing formatted content.
-	metadataKeyTurnLogToolName        = "tool_name"
-	metadataKeyTurnLogToolDescription = "tool_description"
+	metadataKeyTurnLogToolName      = "tool_name"
+	metadataKeyTurnLogToolArguments = "tool_arguments"
 )
 
-// parseToolFeedbackContent extracts the tool name and description from the
-// formatted tool feedback message produced by utils.FormatToolFeedbackMessage:
+// parseToolFeedbackContent extracts the tool name and a compact arguments
+// rendering from the formatted tool feedback message produced by
+// utils.FormatToolFeedbackMessage:
 //
 //	🔧 `tool_name`
 //	description
 //	```json
 //	{args preview}
 //	```
+//
+// The description body is intentionally ignored: it carries the model's
+// narration, which must render as a paragraph, not inside the tool block.
 func parseToolFeedbackContent(content string) TurnLogTool {
 	lines := strings.Split(content, "\n")
 	tool := TurnLogTool{}
@@ -387,16 +397,32 @@ func parseToolFeedbackContent(content string) TurnLogTool {
 	}
 	tool.Name = first
 
-	var descLines []string
+	// Arguments live in the fenced json preview block; compact them back from
+	// the pretty-printed JSON when it parses, otherwise keep the raw preview.
+	var argsLines []string
+	inBlock := false
 	for _, line := range lines[1:] {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
-			break // args preview block: not part of the description
+			inBlock = !inBlock
+			continue
 		}
-		if trimmed != "" {
-			descLines = append(descLines, trimmed)
+		if inBlock {
+			argsLines = append(argsLines, line)
 		}
 	}
-	tool.Description = strings.Join(descLines, " ")
+	if raw := strings.TrimSpace(strings.Join(argsLines, "\n")); raw != "" {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(raw), &args); err == nil {
+			// Compact rendering (empty for an empty object).
+			tool.Arguments = utils.FormatToolArgsCompact(args, maxParsedToolArgsRunes)
+		} else {
+			tool.Arguments = raw
+		}
+	}
 	return tool
 }
+
+// maxParsedToolArgsRunes caps the compact arguments rendering recovered from
+// the feedback content when structured metadata is unavailable.
+const maxParsedToolArgsRunes = 200
