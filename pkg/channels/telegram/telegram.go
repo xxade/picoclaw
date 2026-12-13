@@ -1114,7 +1114,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		if candidate == nil {
 			continue
 		}
-		if strings.TrimSpace(candidate.Text) != "" || strings.TrimSpace(candidate.Caption) != "" {
+		if strings.TrimSpace(candidate.Text) != "" || strings.TrimSpace(candidate.Caption) != "" || candidate.RichMessage != nil {
 			message = candidate
 			break
 		}
@@ -1295,6 +1295,10 @@ func (c *TelegramChannel) collectTelegramMessageParts(
 	}
 	if text := strings.TrimSpace(msg.Text); text != "" {
 		parts.content = append(parts.content, text)
+	} else if rich := richToMarkdown(msg.RichMessage); rich != "" {
+		// Rich-formatted messages (Bot API 10.1+) arrive as structured
+		// blocks with an empty Text field; flatten them back to markdown.
+		parts.content = append(parts.content, rich)
 	}
 	if caption := strings.TrimSpace(msg.Caption); caption != "" {
 		parts.content = append(parts.content, caption)
