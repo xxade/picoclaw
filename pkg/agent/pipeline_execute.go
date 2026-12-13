@@ -121,6 +121,13 @@ func (p *Pipeline) ExecuteTools(
 	ts.setPhase(TurnPhaseTools)
 	messages := exec.messages
 	handledAttachments := make([]providers.Attachment, 0)
+	// deliveredHandledMedia tracks whether a handled tool result already
+	// delivered media (e.g. send_file) directly to the user during this
+	// ExecuteTools invocation. When true we do not short-circuit the turn:
+	// the coordinator makes one more LLM call so the model can emit a final
+	// text response. The media refs are not re-attached to the tool result
+	// message, so the follow-up call cannot re-send the file.
+	deliveredHandledMedia := false
 
 toolLoop:
 	for i, tc := range normalizedToolCalls {
@@ -285,6 +292,7 @@ toolLoop:
 									handledAttachments,
 									buildProviderAttachments(al.mediaStore, hookResult.Media)...,
 								)
+								deliveredHandledMedia = true
 							}
 						} else if al.bus != nil {
 							al.bus.PublishOutboundMedia(ctx, outboundMedia)
@@ -670,6 +678,7 @@ toolLoop:
 						handledAttachments,
 						buildProviderAttachments(al.mediaStore, toolResult.Media)...,
 					)
+					deliveredHandledMedia = true
 				}
 			} else if al.bus != nil {
 				al.bus.PublishOutboundMedia(ctx, outboundMedia)
@@ -827,6 +836,20 @@ toolLoop:
 
 	// No pending steering: finalize or break depending on allResponsesHandled
 	if exec.allResponsesHandled {
+		if deliveredHandledMedia && iteration < ts.agent.MaxIterations {
+			// A handled tool already delivered media (e.g. send_file) directly
+			// to the user, but the turn should not end silently: continue so
+			// the coordinator makes one more LLM call and the model emits a
+			// final text response. The tool result message ("File ... sent to
+			// user") is already in exec.messages and media refs are not
+			// re-attached, so the follow-up call cannot re-send the file.
+			logger.InfoCF("agent", "Handled media delivered; continuing turn for final response",
+				map[string]any{
+					"agent_id":  ts.agent.ID,
+					"iteration": iteration,
+				})
+			return ToolControlContinue
+		}
 		summaryMsg := providers.Message{
 			Role:        "assistant",
 			Content:     handledToolResponseSummary,

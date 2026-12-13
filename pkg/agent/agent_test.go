@@ -1841,7 +1841,7 @@ func TestToolRegistry_GetDefinitions(t *testing.T) {
 	}
 }
 
-func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.T) {
+func TestProcessMessage_MediaToolHandledStillEmitsFinalText(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
@@ -1882,14 +1882,14 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 	if err != nil {
 		t.Fatalf("processMessage() error = %v", err)
 	}
-	if response != "" {
-		t.Fatalf("expected no final response when media tool already handled delivery, got %q", response)
+	if response != "Screenshot sent." {
+		t.Fatalf("expected follow-up final response after handled media delivery, got %q", response)
 	}
-	if provider.calls != 1 {
-		t.Fatalf("expected exactly 1 LLM call, got %d", provider.calls)
+	if provider.calls != 2 {
+		t.Fatalf("expected 2 LLM calls (tool call + follow-up final), got %d", provider.calls)
 	}
-	if len(provider.toolCounts) != 1 {
-		t.Fatalf("expected tool counts for 1 provider call, got %d", len(provider.toolCounts))
+	if len(provider.toolCounts) != 2 {
+		t.Fatalf("expected tool counts for 2 provider calls, got %d", len(provider.toolCounts))
 	}
 	if provider.toolCounts[0] == 0 {
 		t.Fatal("expected tools to be available on the first LLM call")
@@ -1935,11 +1935,13 @@ func TestProcessMessage_MediaToolHandledSkipsFollowUpLLMAndFinalText(t *testing.
 		t.Fatal("expected session history to be saved")
 	}
 	last := history[len(history)-1]
-	if last.Role != "assistant" || last.Content != "Requested output delivered via tool attachment." {
-		t.Fatalf("expected handled assistant summary in history, got %+v", last)
+	if last.Role != "assistant" || last.Content != "Screenshot sent." {
+		t.Fatalf("expected follow-up final assistant message in history, got %+v", last)
 	}
-	if len(last.Attachments) != 1 {
-		t.Fatalf("expected handled assistant summary attachments in history, got %+v", last.Attachments)
+	for _, msg := range history {
+		if msg.Role == "assistant" && msg.Content == "Requested output delivered via tool attachment." {
+			t.Fatalf("expected no synthetic handled-tool summary when follow-up runs, got %+v", msg)
+		}
 	}
 }
 
@@ -2293,11 +2295,11 @@ func TestProcessMessage_MediaArtifactCanBeForwardedBySendFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("processMessage() error = %v", err)
 	}
-	if response != "" {
-		t.Fatalf("expected no final response after send_file handled delivery, got %q", response)
+	if response != "Sent the screenshot." {
+		t.Fatalf("expected follow-up final response after send_file handled delivery, got %q", response)
 	}
-	if provider.calls != 2 {
-		t.Fatalf("expected 2 LLM calls (artifact + send_file), got %d", provider.calls)
+	if provider.calls != 3 {
+		t.Fatalf("expected 3 LLM calls (artifact + send_file + follow-up final), got %d", provider.calls)
 	}
 
 	if len(telegramChannel.sentMedia) != 1 {
@@ -2487,7 +2489,7 @@ func (m *handledMediaProvider) Chat(
 			}},
 		}, nil
 	}
-	return &providers.LLMResponse{}, nil
+	return &providers.LLMResponse{Content: "Screenshot sent."}, nil
 }
 
 func (m *handledMediaProvider) GetDefaultModel() string {
@@ -2608,6 +2610,10 @@ func (m *artifactThenSendProvider) Chat(
 				Arguments: map[string]any{},
 			}},
 		}, nil
+	}
+	if m.calls >= 3 {
+		// Third call: follow-up after send_file handled delivery.
+		return &providers.LLMResponse{Content: "Sent the screenshot."}, nil
 	}
 
 	var artifactPath string

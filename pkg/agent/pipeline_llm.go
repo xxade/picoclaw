@@ -622,6 +622,12 @@ func (p *Pipeline) CallLLM(
 			return ControlContinue, nil
 		}
 
+		// The model produced a direct final answer. Reset allResponsesHandled
+		// so Finalize takes the normal path (append final assistant message,
+		// save session, compact) even if an earlier iteration's tool results
+		// were marked ResponseHandled — the handled-tool delivery must not
+		// short-circuit finalization of the follow-up text.
+		exec.allResponsesHandled = false
 		exec.finalContent = responseContent
 		logger.InfoCF("agent", "LLM response without tool calls (direct answer)",
 			map[string]any{
