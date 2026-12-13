@@ -63,6 +63,7 @@ type TelegramChannel struct {
 	cancel    context.CancelFunc
 	tgCfg     *config.TelegramSettings
 	progress  *channels.ToolFeedbackAnimator
+	working   workingEmojiState // "Working" indicator emoji pool (config-driven)
 
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandRegDelayFn func(int) time.Duration
@@ -142,6 +143,7 @@ func NewTelegramChannel(
 		mediaGroupDelay: telegramMediaGroupDelay(telegramCfg),
 	}
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+	ch.initWorkingEmojiPool()
 	return ch, nil
 }
 
@@ -182,6 +184,11 @@ func (c *TelegramChannel) Start(ctx context.Context) error {
 	})
 
 	c.startCommandRegistration(c.ctx, commands.BuiltinDefinitions())
+
+	// Preload the "Working" indicator emoji pool (configured set) so the very
+	// first placeholder/turn-log render already carries an emoji. The fetch is
+	// asynchronous and failures retry lazily, so startup never blocks on it.
+	c.ensureWorkingEmojiPool()
 
 	go func() {
 		if err = bh.Start(); err != nil {
@@ -636,7 +643,12 @@ func (c *TelegramChannel) finalizeToolFeedbackMessageForChat(
 }
 
 // SendPlaceholder implements channels.PlaceholderCapable.
-// It sends a placeholder message (e.g. "Thinking... 💭") that will later be
+// When a working_emoji source is configured, the placeholder doubles as the
+// "Working" progress indicator (random custom emoji + label, rich markdown
+// preferred) — the same line that closes the growing turn-log message, so the
+// indicator appears from the very first moment of the turn and collapses into
+// the log on the first flush. Without emoji config it degrades to the legacy
+// random placeholder text (e.g. "Thinking... 💭"). The placeholder is later
 // edited to the actual response via EditMessage (channels.MessageEditor).
 func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (string, error) {
 	phCfg := c.bc.Placeholder
@@ -644,12 +656,34 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 		return "", nil
 	}
 
-	text := phCfg.GetRandomText()
-
 	cid, threadID, err := parseTelegramChatID(chatID)
 	if err != nil {
 		return "", err
 	}
+
+	if emoji := c.pickWorkingEmoji(); c.workingEmojiConfigured() && (emoji.ID != "" || emoji.Alt != "") {
+		if c.richEnabled() {
+			msgID, err := c.sendRichText(ctx, cid, threadID, workingFooterRich(emoji), "")
+			if err == nil {
+				return strconv.Itoa(msgID), nil
+			}
+			if !richParseFailure(err) {
+				return "", err
+			}
+			logger.WarnCF("telegram", "rich placeholder rejected, falling back to plain text", map[string]any{
+				"error": err.Error(),
+			})
+		}
+		phMsg := tu.Message(tu.ID(cid), workingFooterPlain(emoji))
+		phMsg.MessageThreadID = threadID
+		pMsg, err := c.bot.SendMessage(ctx, phMsg)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%d", pMsg.MessageID), nil
+	}
+
+	text := phCfg.GetRandomText()
 
 	phMsg := tu.Message(tu.ID(cid), text)
 	phMsg.MessageThreadID = threadID
@@ -1507,6 +1541,7 @@ func (c *TelegramChannel) tableRenderOpts() (string, int) {
 // the result to the selected Telegram parse mode.
 func parseContentWithTables(text string, useMarkdownV2 bool, tableMode string, tableMaxWidth int) string {
 	text = renderTablesIntoMarkdown(text, tableMode, tableMaxWidth)
+	text = foldTgEmojiTags(text) // rich custom-emoji tags degrade to their alt text
 	text = stripStrayHTMLTags(foldDetailsBlocks(text))
 	// task list checkboxes -> emoji (both parse modes; Telegram has no todo entity)
 	text = reTaskDone.ReplaceAllString(text, "$1✅ ")

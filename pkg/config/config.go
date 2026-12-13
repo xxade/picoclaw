@@ -542,15 +542,31 @@ type WhatsAppSettings struct {
 }
 
 type TelegramSettings struct {
-	Token             SecureString    `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
-	BaseURL           string          `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
-	Proxy             string          `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
-	Streaming         StreamingConfig `json:"streaming,omitzero"   yaml:"-"`
-	UseMarkdownV2     bool            `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
-	MediaGroupDelayMS int             `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
-	TableMode         string          `json:"table_mode"           yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_TABLE_MODE"`
-	TableMaxWidth     int             `json:"table_max_width"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_TABLE_MAX_WIDTH"`
-	RichFormat        *bool           `json:"rich_format"          yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_RICH_FORMAT"`
+	Token             SecureString       `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
+	BaseURL           string             `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
+	Proxy             string             `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
+	Streaming         StreamingConfig    `json:"streaming,omitzero"   yaml:"-"`
+	UseMarkdownV2     bool               `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
+	MediaGroupDelayMS int                `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	TableMode         string             `json:"table_mode"           yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_TABLE_MODE"`
+	TableMaxWidth     int                `json:"table_max_width"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_TABLE_MAX_WIDTH"`
+	RichFormat        *bool              `json:"rich_format"          yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_RICH_FORMAT"`
+	WorkingEmoji      WorkingEmojiConfig `json:"working_emoji,omitzero" yaml:"-"`
+}
+
+// WorkingEmojiConfig configures the "Working" progress indicator shown in the
+// turn-log footer and the thinking placeholder. Two sources are supported:
+//   - Set: a custom-emoji set short name (e.g. "blackwhiteqq_by_emsetbot"),
+//     resolved via getStickerSet at startup; a random member is picked per
+//     render.
+//   - IDs: an explicit list of custom_emoji_id values (takes precedence over
+//     Set; no API call needed).
+//
+// When neither is configured the indicator falls back to plain text (and the
+// placeholder keeps its legacy random text).
+type WorkingEmojiConfig struct {
+	Set string   `json:"set,omitempty" yaml:"-"`
+	IDs []string `json:"ids,omitempty" yaml:"-"`
 }
 
 // RichFormatEnabled reports whether the Telegram rich-message renderer
