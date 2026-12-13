@@ -141,6 +141,14 @@ func (tl *turnLog) hasContent() bool {
 	return tl.messageID != "" || len(tl.segments) > 0
 }
 
+// isFinalized reports whether the log has received its final answer and is
+// closed for further appends.
+func (tl *turnLog) isFinalized() bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return tl.finalized
+}
+
 // messageIDRef returns the current message ID (empty before first send).
 func (tl *turnLog) messageIDRef() string {
 	tl.mu.Lock()

@@ -54,4 +54,10 @@ type ChannelManager interface {
 	// outboundCtx carries topic/thread info needed for channels that use
 	// scoped tracker keys (e.g., Telegram forum topics); may be nil.
 	DismissToolFeedback(ctx context.Context, channel, chatID string, outboundCtx *bus.InboundContext)
+
+	// HasActiveTurnLog reports whether the chat has a live turn-log message
+	// waiting for its final answer. The agent uses this to close the log when
+	// a turn ends without a publishable final (e.g., handled tool delivery),
+	// so the "Working" indicator does not freeze.
+	HasActiveTurnLog(channel, chatID string) bool
 }

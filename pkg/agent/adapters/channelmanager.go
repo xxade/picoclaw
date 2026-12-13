@@ -49,3 +49,7 @@ func (a *channelManagerAdapter) DismissToolFeedback(
 ) {
 	a.inner.DismissToolFeedback(ctx, channel, chatID, outboundCtx)
 }
+
+func (a *channelManagerAdapter) HasActiveTurnLog(channel, chatID string) bool {
+	return a.inner.HasActiveTurnLog(channel, chatID)
+}

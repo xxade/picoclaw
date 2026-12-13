@@ -41,6 +41,24 @@ func (al *AgentLoop) publishResponseOrError(
 
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string) {
 	if response == "" {
+		// A turn can end without a publishable final (e.g. handled tool
+		// delivery such as send_file). If a growing turn-log message is
+		// still open for this chat, publish an empty final so the log is
+		// finalized and its "Working" indicator does not freeze.
+		if al.channelManager != nil &&
+			channel != "" && chatID != "" &&
+			al.channelManager.HasActiveTurnLog(channel, chatID) {
+			msg := bus.OutboundMessage{
+				Context:    bus.NewOutboundContext(channel, chatID, ""),
+				SessionKey: sessionKey,
+				Content:    "",
+			}
+			if sessionKey != "" {
+				msg.ContextUsage = computeContextUsage(al.agentForSession(sessionKey), sessionKey)
+			}
+			markFinalOutbound(&msg)
+			al.bus.PublishOutbound(ctx, msg)
+		}
 		return
 	}
 

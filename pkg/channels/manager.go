@@ -228,7 +228,9 @@ func (m *Manager) turnLogEnabled() bool {
 
 // shouldRouteToTurnLog reports whether msg should be appended to the chat's
 // growing turn-log message instead of being sent as a standalone message.
-// Media and message-tool sends are not routed here.
+// Media and message-tool sends are not routed here. An empty final is routed
+// too: it carries no text, but it finalizes the log (hides the Working
+// indicator) for turns that end without a publishable answer.
 func (m *Manager) shouldRouteToTurnLog(msg bus.OutboundMessage) bool {
 	isToolFeedback := outboundMessageIsToolFeedback(msg)
 	isThought := outboundMessageIsThought(msg)
@@ -236,10 +238,25 @@ func (m *Manager) shouldRouteToTurnLog(msg bus.OutboundMessage) bool {
 	if !isToolFeedback && !isThought && !isFinal {
 		return false
 	}
-	if !isToolFeedback && strings.TrimSpace(msg.Content) == "" {
+	if strings.TrimSpace(msg.Content) == "" && !isFinal && !isToolFeedback {
 		return false
 	}
 	return true
+}
+
+// HasActiveTurnLog reports whether the chat has a live turn-log message still
+// waiting for its final answer. The agent uses this to close the log when a
+// turn ends without a publishable final (e.g., handled tool delivery).
+func (m *Manager) HasActiveTurnLog(channel, chatID string) bool {
+	if m == nil || !m.turnLogEnabled() {
+		return false
+	}
+	v, loaded := m.turnLogs.Load(channel + ":" + chatID)
+	if !loaded {
+		return false
+	}
+	tl, ok := v.(*turnLog)
+	return ok && !tl.isFinalized()
 }
 
 // stopTurnIndicators stops the typing indicator and undoes the reaction for a

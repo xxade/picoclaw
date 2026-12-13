@@ -60,7 +60,12 @@ func (f *fakeMediaChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaM
 }
 
 type recordingChannelManager struct {
-	dismissed []string
+	dismissed     []string
+	activeTurnLog bool
+}
+
+func (m *recordingChannelManager) HasActiveTurnLog(channel, chatID string) bool {
+	return m.activeTurnLog
 }
 
 func (m *recordingChannelManager) GetChannel(name string) (channels.Channel, bool) {
@@ -468,6 +473,53 @@ func TestPublishResponseIfNeeded_MarksFinalOutbound(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected final outbound")
+	}
+}
+
+// A turn can end without a publishable final (handled tool delivery such as
+// send_file). When a growing turn-log message is still open for the chat, the
+// empty response must still publish a synthetic empty final so the log is
+// finalized and its "Working" indicator does not freeze.
+func TestPublishResponseIfNeeded_EmptyResponseFinalizesActiveTurnLog(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	cm := &recordingChannelManager{activeTurnLog: true}
+	al.channelManager = cm
+
+	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "")
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != "" {
+			t.Fatalf("outbound content = %q, want empty synthetic final", outbound.Content)
+		}
+		if outbound.Context.Raw[metadataKeyOutboundKind] != outboundKindFinal {
+			t.Fatalf("outbound kind = %q, want final", outbound.Context.Raw[metadataKeyOutboundKind])
+		}
+		if outbound.SessionKey != "session-1" {
+			t.Fatalf("outbound session key = %q, want session-1", outbound.SessionKey)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected synthetic empty final outbound for active turn log")
+	}
+}
+
+// Without an active turn log an empty response must not publish anything
+// (preserves the legacy no-op behavior).
+func TestPublishResponseIfNeeded_EmptyResponseWithoutTurnLogPublishesNothing(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	cm := &recordingChannelManager{activeTurnLog: false}
+	al.channelManager = cm
+
+	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "")
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		t.Fatalf("unexpected outbound for empty response without turn log: %+v", outbound)
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 

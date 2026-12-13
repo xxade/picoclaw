@@ -192,6 +192,23 @@ func TestRenderTurnLogRichWorkingFooterHiddenOnFinal(t *testing.T) {
 	}
 }
 
+// A turn that ends with handled tool delivery (send_file) has no final text;
+// the agent publishes an empty final segment purely as the finalization
+// signal. It must hide the Working footer and not add a stray ✅ paragraph.
+func TestRenderTurnLogRichEmptyFinalHidesFooterWithoutParagraph(t *testing.T) {
+	segments := []channels.TurnLogSegment{
+		{Kind: channels.TurnLogSegmentTools, Tools: []channels.TurnLogTool{{Name: "send_file"}}},
+		{Kind: channels.TurnLogSegmentText, Text: "", Final: true},
+	}
+	got := renderTurnLogRich(segments, "Working 🤍")
+	if strings.Contains(got, "Working") {
+		t.Fatalf("footer must hide on empty final, got %q", got)
+	}
+	if strings.Contains(got, "✅") {
+		t.Fatalf("empty final must not render a ✅ paragraph, got %q", got)
+	}
+}
+
 func TestRenderTurnLogPlainWorkingFooter(t *testing.T) {
 	segments := []channels.TurnLogSegment{
 		{Kind: channels.TurnLogSegmentText, Text: "думаю…"},

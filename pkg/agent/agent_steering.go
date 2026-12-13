@@ -56,10 +56,11 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 		finalResponse = continued
 	}
 
-	// Publish final response
-	if finalResponse != "" {
-		al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, finalResponse)
-	}
+	// Publish final response. Called even when empty so that turns ending
+	// without a publishable final (e.g. handled tool delivery such as
+	// send_file) still finalize any open turn-log message; PublishResponseIfNeeded
+	// is a no-op for empty responses when no turn log is waiting.
+	al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, finalResponse)
 }
 
 func (al *AgentLoop) drainQueuedSteeringContinuations(

@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 // plainTestRenderer renders segments as simple lines (no rich markup).
@@ -382,8 +385,187 @@ func TestTurnLogSegmentForFinalMarksFinal(t *testing.T) {
 	}
 }
 
+// An empty final is the finalization signal for turns that end without a
+// publishable answer (handled tool delivery). It must route to the turn log.
+func TestShouldRouteToTurnLogRoutesEmptyFinal(t *testing.T) {
+	m := &Manager{}
+	msg := bus.OutboundMessage{
+		Content: "",
+		Context: bus.InboundContext{
+			Raw: map[string]string{"outbound_kind": "final"},
+		},
+	}
+	if !m.shouldRouteToTurnLog(msg) {
+		t.Fatal("expected empty final to route to the turn log")
+	}
+	// It must also produce a Final segment so the renderer hides the footer.
+	seg := turnLogSegmentForMessage(msg)
+	if !seg.Final || seg.Text != "" {
+		t.Fatalf("got %+v, want empty final segment", seg)
+	}
+}
+
+// Empty non-final messages (e.g. media or stray empty sends) must not route
+// to the turn log.
+func TestShouldRouteToTurnLogSkipsEmptyNonFinal(t *testing.T) {
+	m := &Manager{}
+	msg := bus.OutboundMessage{Content: ""}
+	if m.shouldRouteToTurnLog(msg) {
+		t.Fatal("expected empty non-final message not to route to the turn log")
+	}
+}
+
 var errTest = &testError{}
 
 type testError struct{}
 
 func (e *testError) Error() string { return "test error" }
+
+// turnLogIntegrationChannel is a minimal turn-log-capable channel used to
+// exercise the manager's deliverTurnLogMessage path end to end.
+type turnLogIntegrationChannel struct {
+	mockChannel
+	mu        sync.Mutex
+	sent      []string
+	lastEdit  string
+	editCount int
+}
+
+// RenderTurnLog mirrors the Telegram footer logic: a "Working" footer closes
+// the log while no final answer has arrived, and disappears once a (possibly
+// empty) final segment is present.
+func (c *turnLogIntegrationChannel) RenderTurnLog(segments []TurnLogSegment) string {
+	var b strings.Builder
+	hasFinal := false
+	for _, seg := range segments {
+		if seg.Final {
+			hasFinal = true
+		}
+		if seg.Kind == TurnLogSegmentTools {
+			for _, t := range seg.Tools {
+				b.WriteString("*" + t.Name + "*\n")
+			}
+			continue
+		}
+		if text := strings.TrimSpace(seg.Text); text != "" {
+			if seg.Final {
+				b.WriteString("✅ ")
+			}
+			b.WriteString(text)
+			b.WriteString("\n\n")
+		}
+	}
+	body := strings.TrimRight(b.String(), "\n")
+	if body != "" && !hasFinal {
+		body += "\n\nWorking"
+	}
+	return body
+}
+
+func (c *turnLogIntegrationChannel) TurnLogSend(ctx context.Context, chatID, content string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, content)
+	return "log-msg-1", nil
+}
+
+func (c *turnLogIntegrationChannel) TurnLogEdit(ctx context.Context, chatID, messageID, content string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastEdit = content
+	c.editCount++
+	return nil
+}
+
+func (c *turnLogIntegrationChannel) snapshot() (sent []string, lastEdit string, edits int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.sent...), c.lastEdit, c.editCount
+}
+
+// TestTurnLogEmptyFinalFinalizesLog drives the manager worker directly: a tool
+// feedback message opens the log (Working footer visible), then an empty final
+// message finalizes it (footer hidden, tool block retained). This is the
+// end-to-end path for turns that end with handled tool delivery (send_file).
+func TestTurnLogEmptyFinalFinalizesLog(t *testing.T) {
+	m := newTestManager()
+	m.config = &config.Config{}
+	m.config.Agents.Defaults.TurnLog.Enabled = true
+
+	ch := &turnLogIntegrationChannel{}
+	w := &channelWorker{
+		ch:      ch,
+		queue:   make(chan bus.OutboundMessage, 10),
+		done:    make(chan struct{}),
+		limiter: rate.NewLimiter(rate.Limit(1000), 100),
+	}
+
+	ctx := t.Context()
+	go m.runWorker(ctx, "telegram", w)
+
+	// 1. Tool feedback opens the growing log; the Working footer is visible.
+	toolMsg := bus.OutboundMessage{
+		Channel: "telegram",
+		ChatID:  "42",
+		Content: "🔧 `exec`\n```json\n{\"command\":\"ls\"}\n```",
+		Context: bus.InboundContext{
+			Channel: "telegram",
+			ChatID:  "42",
+			Raw: map[string]string{
+				"message_kind":   "tool_feedback",
+				"tool_name":      "exec",
+				"tool_arguments": "ls",
+			},
+		},
+	}
+	w.queue <- bus.NormalizeOutboundMessage(toolMsg)
+
+	var sent []string
+	var lastEdit string
+	var edits int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sent, lastEdit, edits = ch.snapshot()
+		if len(sent) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(sent) == 0 {
+		t.Fatal("expected the turn log to be sent after tool feedback")
+	}
+	if !strings.Contains(sent[0], "Working") {
+		t.Fatalf("expected Working footer before the final answer, got %q", sent[0])
+	}
+
+	// 2. An empty final (handled delivery signal) finalizes the log.
+	finalMsg := bus.OutboundMessage{
+		Channel: "telegram",
+		ChatID:  "42",
+		Content: "",
+		Context: bus.InboundContext{
+			Channel: "telegram",
+			ChatID:  "42",
+			Raw:     map[string]string{"outbound_kind": "final"},
+		},
+	}
+	w.queue <- bus.NormalizeOutboundMessage(finalMsg)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sent, lastEdit, edits = ch.snapshot()
+		if edits > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if edits == 0 {
+		t.Fatal("expected the turn log to be edited at finalize")
+	}
+	if strings.Contains(lastEdit, "Working") {
+		t.Fatalf("Working footer must hide on empty final, got %q", lastEdit)
+	}
+	if !strings.Contains(lastEdit, "exec") {
+		t.Fatalf("tool block must be retained in the finalized log, got %q", lastEdit)
+	}
+}
