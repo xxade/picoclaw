@@ -706,6 +706,23 @@ func (p *Pipeline) CallLLM(
 		)
 	}
 
+	// Turn-log channels: tool-call turns also carry narration (the assistant's
+	// content alongside the calls). Publish it as a thought so the channel
+	// manager can append it to the growing turn-log message between tool
+	// blocks. Pico has its own interim pipeline above.
+	if !shouldPublishPicoToolCallInterim &&
+		al.cfg.Agents.Defaults.IsTurnLogEnabled() &&
+		ts.channel != "pico" &&
+		len(exec.response.ToolCalls) > 0 {
+		al.publishTurnLogNarration(
+			turnCtx,
+			ts,
+			exec.llmModelName,
+			exec.response.Content,
+			assistantMsg.ToolCalls,
+		)
+	}
+
 	return ControlToolLoop, nil
 }
 

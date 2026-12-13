@@ -101,6 +101,7 @@ type Manager struct {
 	reactionUndos             sync.Map          // "channel:chatID" → reactionEntry
 	streamActive              sync.Map          // streamSuppressionKey → true (set when streamer.Finalize sent the message)
 	streamAuxiliaryTombstones sync.Map          // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
+	turnLogs                  sync.Map          // "channel:chatID" → *turnLog (growing per-turn log message)
 	channelHashes             map[string]string // channel name → config hash
 }
 
@@ -197,6 +198,185 @@ func outboundMessageBypassesPlaceholderEdit(msg bus.OutboundMessage) bool {
 	}
 	kind := strings.TrimSpace(msg.Context.Raw["message_kind"])
 	return strings.EqualFold(kind, "thought") || strings.EqualFold(kind, "tool_calls")
+}
+
+func outboundMessageIsThought(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "thought")
+}
+
+// TurnLogCapableChannel is implemented by channels that can host a growing
+// turn-log message: they render log segments into channel-native content,
+// send new log messages, and edit existing ones. When the turn_log flag is
+// enabled, the manager routes tool feedback, narration, and the final answer
+// into a single growing message on such channels instead of one message per
+// segment.
+type TurnLogCapableChannel interface {
+	TurnLogRenderer
+	TurnLogSend(ctx context.Context, chatID, content string) (string, error)
+	TurnLogEdit(ctx context.Context, chatID, messageID, content string) error
+}
+
+func (m *Manager) turnLogEnabled() bool {
+	if m == nil || m.config == nil {
+		return false
+	}
+	return m.config.Agents.Defaults.IsTurnLogEnabled()
+}
+
+// shouldRouteToTurnLog reports whether msg should be appended to the chat's
+// growing turn-log message instead of being sent as a standalone message.
+// Media and message-tool sends are not routed here.
+func (m *Manager) shouldRouteToTurnLog(msg bus.OutboundMessage) bool {
+	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isThought := outboundMessageIsThought(msg)
+	isFinal := outboundMessageIsFinal(msg)
+	if !isToolFeedback && !isThought && !isFinal {
+		return false
+	}
+	if !isToolFeedback && strings.TrimSpace(msg.Content) == "" {
+		return false
+	}
+	return true
+}
+
+// stopTurnIndicators stops the typing indicator and undoes the reaction for a
+// chat. The turn-log path delivers without going through sendWithRetry's
+// preSend, so it consumes these indicators itself.
+func (m *Manager) stopTurnIndicators(name, chatID string) {
+	key := name + ":" + chatID
+	if v, loaded := m.typingStops.LoadAndDelete(key); loaded {
+		if entry, ok := v.(typingEntry); ok {
+			entry.stop() // idempotent, safe
+		}
+	}
+	if v, loaded := m.reactionUndos.LoadAndDelete(key); loaded {
+		if entry, ok := v.(reactionEntry); ok {
+			entry.undo() // idempotent, safe
+		}
+	}
+}
+
+// turnLogForChat returns the chat's turn log, creating and registering it on
+// first use. When adoptPlaceholder is true, the chat's recorded "Thinking…"
+// placeholder is adopted as the log's message so the first flush replaces it
+// (the placeholder disappears on the first edit).
+func (m *Manager) turnLogForChat(
+	name string,
+	w *channelWorker,
+	key, chatID string,
+	tlc TurnLogCapableChannel,
+	adoptPlaceholder bool,
+) *turnLog {
+	if v, loaded := m.turnLogs.Load(key); loaded {
+		if tl, ok := v.(*turnLog); ok {
+			return tl
+		}
+	}
+	limit := 0
+	if mlp, ok := w.ch.(MessageLengthProvider); ok {
+		limit = mlp.MaxMessageLength()
+	}
+	tl := newTurnLog(
+		name,
+		chatID,
+		tlc,
+		limit,
+		DefaultTurnLogThrottle,
+		func(ctx context.Context, content string) (string, error) {
+			return tlc.TurnLogSend(ctx, chatID, content)
+		},
+		func(ctx context.Context, messageID, content string) error {
+			return tlc.TurnLogEdit(ctx, chatID, messageID, content)
+		},
+	)
+	if adoptPlaceholder {
+		if v, loaded := m.placeholders.LoadAndDelete(key); loaded {
+			if entry, ok := v.(placeholderEntry); ok && entry.id != "" {
+				tl.adoptMessage(entry.id)
+			}
+		}
+	}
+	m.turnLogs.Store(key, tl)
+	return tl
+}
+
+// deliverTurnLogMessage appends msg to the chat's growing turn-log message.
+// It creates the log on first use (adopting the "Thinking…" placeholder),
+// rolls over to a fresh message when the length limit would be exceeded, and
+// finalizes on the final answer. Segments too large for any single message
+// fall back to the regular split-and-send path.
+func (m *Manager) deliverTurnLogMessage(
+	ctx context.Context,
+	name string,
+	w *channelWorker,
+	msg bus.OutboundMessage,
+) {
+	chatID := outboundMessageChatID(msg)
+	tlc, ok := w.ch.(TurnLogCapableChannel)
+	if strings.TrimSpace(chatID) == "" || !ok {
+		_, _ = m.sendWithRetry(ctx, name, w, msg)
+		return
+	}
+
+	// Rate limit like the regular send path.
+	if err := w.limiter.Wait(ctx); err != nil {
+		return // ctx canceled, shutting down
+	}
+	m.stopTurnIndicators(name, chatID)
+
+	key := name + ":" + chatID
+	isFinal := outboundMessageIsFinal(msg)
+	seg := turnLogSegmentForMessage(msg)
+
+	tl := m.turnLogForChat(name, w, key, chatID, tlc, true)
+	if tl.appendSegment(ctx, seg) {
+		if !tl.hasContent() {
+			// The very first segment alone exceeds the limit: the log cannot
+			// host it. Drop the empty log (deleting any adopted placeholder so
+			// it does not linger) and send through the legacy path, which
+			// splits long content.
+			m.turnLogs.Delete(key)
+			if phID := tl.messageIDRef(); phID != "" {
+				if deleter, ok := w.ch.(MessageDeleter); ok {
+					_ = deleter.DeleteMessage(ctx, chatID, phID) // best effort
+				}
+			}
+			_, _ = m.sendWithRetry(ctx, name, w, msg)
+			return
+		}
+		// The current message is full: freeze it and start a fresh log with
+		// this segment.
+		_ = tl.finalize(ctx)
+		m.turnLogs.Delete(key)
+		tl = m.turnLogForChat(name, w, key, chatID, tlc, false)
+		if tl.appendSegment(ctx, seg) {
+			// Still too large for a fresh message: legacy path.
+			m.turnLogs.Delete(key)
+			_, _ = m.sendWithRetry(ctx, name, w, msg)
+			return
+		}
+	}
+
+	if isFinal {
+		if err := tl.finalize(ctx); err != nil {
+			// The final answer could not be appended (e.g. the log message was
+			// deleted by the user): deliver it as a standalone message so the
+			// answer is never lost.
+			logger.WarnCF("channels", "turn log finalize failed, sending final separately", map[string]any{
+				"channel": name,
+				"chat_id": chatID,
+				"error":   err.Error(),
+			})
+			m.turnLogs.Delete(key)
+			_, _ = m.sendWithRetry(ctx, name, w, msg)
+			return
+		}
+		m.turnLogs.Delete(key)
+		m.publishOutboundSent(name, msg, []string{tl.messageIDRef()})
+	}
 }
 
 func outboundMessageEditPayload(msg bus.OutboundMessage, content string) map[string]any {
@@ -310,6 +490,14 @@ func (m *Manager) toolFeedbackSeparateMessagesEnabled() bool {
 func (m *Manager) RecordPlaceholder(channel, chatID, placeholderID string) {
 	key := channel + ":" + chatID
 	m.placeholders.Store(key, placeholderEntry{id: placeholderID, createdAt: time.Now()})
+	// A new placeholder means a new turn started: abandon any stale turn log
+	// for this chat (e.g. a previous turn that ended without a final answer)
+	// so its segments never leak into the new turn's log.
+	if v, loaded := m.turnLogs.LoadAndDelete(key); loaded {
+		if tl, ok := v.(*turnLog); ok {
+			tl.stop()
+		}
+	}
 }
 
 // SendPlaceholder sends a "Thinking…" placeholder for the given channel/chatID
@@ -605,6 +793,12 @@ func (m *Manager) GetStreamer(ctx context.Context, channelName, chatID, sessionK
 	m.mu.RUnlock()
 
 	if !exists {
+		return nil, false
+	}
+
+	// The turn-log path owns the growing message for the whole turn; streaming
+	// would race it for the same message. Fall back to placeholder + turn log.
+	if m.turnLogEnabled() {
 		return nil, false
 	}
 
@@ -1466,6 +1660,18 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			if !ok {
 				return
 			}
+
+			// Turn log: tool feedback, narration, and the final answer of a
+			// turn accumulate into a single growing message on capable
+			// channels (opt-in via agents.defaults.turn_log.enabled). Media
+			// and message-tool sends keep the regular path below.
+			if m.turnLogEnabled() && m.shouldRouteToTurnLog(msg) {
+				if _, capable := w.ch.(TurnLogCapableChannel); capable {
+					m.deliverTurnLogMessage(ctx, name, w, msg)
+					continue
+				}
+			}
+
 			maxLen := 0
 			if mlp, ok := w.ch.(MessageLengthProvider); ok {
 				maxLen = mlp.MaxMessageLength()
@@ -1545,12 +1751,17 @@ func splitOutboundMessageContent(msg bus.OutboundMessage, maxLen int) []string {
 //   - ErrNotRunning / ErrSendFailed: permanent, no retry
 //   - ErrRateLimit: fixed delay retry
 //   - ErrTemporary / unknown: exponential backoff retry
+//
+// The returned error is nil when the message was delivered (including when it
+// was delivered by editing the placeholder). Callers that have a feedback
+// loop with the model (e.g. the message tool) propagate it so the model sees
+// the delivery failure just like a failed tool call.
 func (m *Manager) sendWithRetry(
 	ctx context.Context,
 	name string,
 	w *channelWorker,
 	msg bus.OutboundMessage,
-) ([]string, bool) {
+) ([]string, error) {
 	// Rate limit: wait for token
 	if err := w.limiter.Wait(ctx); err != nil {
 		// ctx canceled, shutting down
@@ -1565,13 +1776,13 @@ func (m *Manager) sendWithRetry(
 				Error:            err.Error(),
 			},
 		)
-		return nil, false
+		return nil, err
 	}
 
 	// Pre-send: stop typing and try to edit placeholder
 	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
 		m.publishOutboundSent(name, msg, msgIDs)
-		return msgIDs, true
+		return msgIDs, nil
 	}
 
 	var lastErr error
@@ -1580,7 +1791,7 @@ func (m *Manager) sendWithRetry(
 		msgIDs, lastErr = w.ch.Send(ctx, msg)
 		if lastErr == nil {
 			m.publishOutboundSent(name, msg, msgIDs)
-			return msgIDs, true
+			return msgIDs, nil
 		}
 
 		// Permanent failures — don't retry
@@ -1599,7 +1810,7 @@ func (m *Manager) sendWithRetry(
 			case <-time.After(rateLimitDelay):
 				continue
 			case <-ctx.Done():
-				return nil, false
+				return nil, ctx.Err()
 			}
 		}
 
@@ -1608,7 +1819,7 @@ func (m *Manager) sendWithRetry(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			return nil, false
+			return nil, ctx.Err()
 		}
 	}
 
@@ -1621,7 +1832,7 @@ func (m *Manager) sendWithRetry(
 	})
 	m.publishOutboundFailed(name, msg, lastErr, false)
 
-	return nil, false
+	return nil, lastErr
 }
 
 func dispatchLoop[M any](
@@ -2059,18 +2270,22 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 		maxLen = mlp.MaxMessageLength()
 	}
 	if chunks := splitOutboundMessageContent(msg, maxLen); len(chunks) > 1 {
+		var firstErr error
 		for _, chunk := range chunks {
 			chunkMsg := msg
 			chunkMsg.Content = chunk
-			m.sendWithRetry(ctx, channelName, w, chunkMsg)
+			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+		return firstErr
 	} else {
 		if len(chunks) == 1 {
 			msg.Content = chunks[0]
 		}
-		m.sendWithRetry(ctx, channelName, w, msg)
+		_, err := m.sendWithRetry(ctx, channelName, w, msg)
+		return err
 	}
-	return nil
 }
 
 // SendMedia sends outbound media synchronously through the channel worker's

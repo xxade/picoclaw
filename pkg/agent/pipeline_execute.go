@@ -213,7 +213,13 @@ toolLoop:
 						_ = al.bus.PublishOutbound(fbCtx, outboundMessageForTurnWithOptions(
 							ts,
 							feedbackMsg,
-							outboundTurnMessageOptions{kind: messageKindToolFeedback},
+							outboundTurnMessageOptions{
+								kind: messageKindToolFeedback,
+								raw: map[string]string{
+									metadataKeyTurnLogToolName:        toolName,
+									metadataKeyTurnLogToolDescription: toolFeedbackExplanation,
+								},
+							},
 						))
 						fbCancel()
 					}
@@ -505,7 +511,13 @@ toolLoop:
 			_ = al.bus.PublishOutbound(fbCtx, outboundMessageForTurnWithOptions(
 				ts,
 				feedbackMsg,
-				outboundTurnMessageOptions{kind: messageKindToolFeedback},
+				outboundTurnMessageOptions{
+					kind: messageKindToolFeedback,
+					raw: map[string]string{
+						metadataKeyTurnLogToolName:        toolName,
+						metadataKeyTurnLogToolDescription: toolFeedbackExplanation,
+					},
+				},
 			))
 			fbCancel()
 		}

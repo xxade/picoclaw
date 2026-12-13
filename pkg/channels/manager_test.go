@@ -436,6 +436,50 @@ func TestSendWithRetry_Success(t *testing.T) {
 	}
 }
 
+// SendMessage must surface delivery failures so callers with a feedback loop
+// to the model (the message tool) can report the error back to the model,
+// exactly like a failed tool call does.
+func TestSendMessage_PropagatesDeliveryError(t *testing.T) {
+	m := newTestManager()
+	ch := &mockChannel{
+		sendFn: func(_ context.Context, _ bus.OutboundMessage) error {
+			return ErrSendFailed
+		},
+	}
+	m.channels["test"] = ch
+	m.workers["test"] = &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+
+	err := m.SendMessage(t.Context(), testOutboundMessage(bus.OutboundMessage{
+		Channel: "test", ChatID: "1", Content: "hello",
+	}))
+	if !errors.Is(err, ErrSendFailed) {
+		t.Fatalf("expected ErrSendFailed from SendMessage, got %v", err)
+	}
+}
+
+func TestSendMessage_SuccessReturnsNil(t *testing.T) {
+	m := newTestManager()
+	ch := &mockChannel{}
+	m.channels["test"] = ch
+	m.workers["test"] = &channelWorker{
+		ch:      ch,
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+
+	err := m.SendMessage(t.Context(), testOutboundMessage(bus.OutboundMessage{
+		Channel: "test", ChatID: "1", Content: "hello",
+	}))
+	if err != nil {
+		t.Fatalf("expected nil error on successful delivery, got %v", err)
+	}
+	if len(ch.sentMessages) != 1 {
+		t.Fatalf("expected 1 sent message, got %d", len(ch.sentMessages))
+	}
+}
+
 func TestSendWithRetryPublishesOutboundRuntimeEvents(t *testing.T) {
 	eventBus := runtimeevents.NewBus()
 	defer func() {

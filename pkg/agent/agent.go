@@ -128,16 +128,20 @@ const (
 	metadataKeyMessageKind     = "message_kind"
 	metadataKeyToolCalls       = "tool_calls"
 	metadataKeyOutboundKind    = "outbound_kind"
-	messageKindThought         = "thought"
-	messageKindToolFeedback    = "tool_feedback"
-	messageKindToolCalls       = "tool_calls"
-	outboundKindFinal          = "final"
-	metadataKeyAccountID       = "account_id"
-	metadataKeyGuildID         = "guild_id"
-	metadataKeyTeamID          = "team_id"
-	metadataKeyReplyToMessage  = "reply_to_message_id"
-	metadataKeyParentPeerKind  = "parent_peer_kind"
-	metadataKeyParentPeerID    = "parent_peer_id"
+	// Structured tool info on tool_feedback messages, used by the turn-log
+	// renderer (must match the keys in pkg/channels/turn_log.go).
+	metadataKeyTurnLogToolName        = "tool_name"
+	metadataKeyTurnLogToolDescription = "tool_description"
+	messageKindThought                = "thought"
+	messageKindToolFeedback           = "tool_feedback"
+	messageKindToolCalls              = "tool_calls"
+	outboundKindFinal                 = "final"
+	metadataKeyAccountID              = "account_id"
+	metadataKeyGuildID                = "guild_id"
+	metadataKeyTeamID                 = "team_id"
+	metadataKeyReplyToMessage         = "reply_to_message_id"
+	metadataKeyParentPeerKind         = "parent_peer_kind"
+	metadataKeyParentPeerID           = "parent_peer_id"
 )
 
 // registerSharedTools registers tools that are shared across all agents (web, message, spawn).

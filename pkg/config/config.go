@@ -420,6 +420,15 @@ type ToolFeedbackConfig struct {
 	SeparateMessages bool `json:"separate_messages" env:"PICOCLAW_AGENTS_DEFAULTS_TOOL_FEEDBACK_SEPARATE_MESSAGES"`
 }
 
+// TurnLogConfig configures the growing turn-log message: a turn's tool calls,
+// narration, and final answer accumulate into a single message that grows by
+// editing (collapsible tool blocks, plain narration, ✅ final answer). When
+// the message would exceed the channel limit, the chain rolls over to a new
+// message.
+type TurnLogConfig struct {
+	Enabled bool `json:"enabled" env:"PICOCLAW_AGENTS_DEFAULTS_TURN_LOG_ENABLED"`
+}
+
 type AgentDefaults struct {
 	Workspace                 string             `json:"workspace"                        env:"PICOCLAW_AGENTS_DEFAULTS_WORKSPACE"`
 	RestrictToWorkspace       bool               `json:"restrict_to_workspace"            env:"PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE"`
@@ -441,6 +450,7 @@ type AgentDefaults struct {
 	MaxParallelTurns          int                `json:"max_parallel_turns,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"` // Max concurrent turns (0 or 1 = sequential)
 	SubTurn                   SubTurnConfig      `json:"subturn"                                                                                      envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
 	ToolFeedback              ToolFeedbackConfig `json:"tool_feedback,omitempty"`
+	TurnLog                   TurnLogConfig      `json:"turn_log,omitempty"`
 	SplitOnMarker             bool               `json:"split_on_marker"                  env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
 	ContextManager            string             `json:"context_manager,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
 	ContextManagerConfig      json.RawMessage    `json:"context_manager_config,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
@@ -476,6 +486,13 @@ func (d *AgentDefaults) IsToolFeedbackEnabled() bool {
 // in-place progress message.
 func (d *AgentDefaults) IsToolFeedbackSeparateMessagesEnabled() bool {
 	return d.ToolFeedback.SeparateMessages
+}
+
+// IsTurnLogEnabled returns true when tool feedback, narration, and the final
+// answer of a turn should accumulate into a single growing message on
+// channels that support it (TurnLogCapableChannel).
+func (d *AgentDefaults) IsTurnLogEnabled() bool {
+	return d != nil && d.TurnLog.Enabled
 }
 
 // GetModelName returns the effective model name for the agent defaults.

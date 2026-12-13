@@ -249,6 +249,49 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 	}
 }
 
+// publishTurnLogNarration publishes the assistant's interim narration for
+// turn-log channels: tool-call turns often include text alongside the calls;
+// the channel manager appends it to the growing turn-log message as a plain
+// paragraph between tool blocks. Content that merely duplicates a tool call
+// explanation is skipped (the tool line already says it).
+func (al *AgentLoop) publishTurnLogNarration(
+	ctx context.Context,
+	ts *turnState,
+	modelName string,
+	content string,
+	toolCalls []providers.ToolCall,
+) {
+	if ts == nil || ts.chatID == "" || al == nil || al.bus == nil {
+		return
+	}
+	if strings.TrimSpace(content) == "" {
+		return
+	}
+	if len(toolCalls) > 0 &&
+		utils.ToolCallExplanationDuplicatesContent(content, toolCalls) {
+		return
+	}
+
+	pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer pubCancel()
+
+	err := al.bus.PublishOutbound(
+		pubCtx,
+		outboundMessageForTurnWithOptions(ts, content, outboundTurnMessageOptions{
+			kind:      messageKindThought,
+			modelName: modelName,
+		}),
+	)
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, bus.ErrBusClosed) {
+		logger.WarnCF("agent", "Failed to publish turn log narration", map[string]any{
+			"channel": ts.channel,
+			"chat_id": ts.chatID,
+			"error":   err.Error(),
+		})
+	}
+}
+
 func (al *AgentLoop) handleReasoning(
 	ctx context.Context,
 	reasoningContent, channelName, channelID string,

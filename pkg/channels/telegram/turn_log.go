@@ -1,0 +1,272 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/logger"
+)
+
+// Turn log (growing message): on channels that support it, a turn's tool
+// feedback, narration, and final answer accumulate into a single message that
+// grows by editing. This file implements channels.TurnLogCapableChannel for
+// Telegram:
+//
+//   - tool calls render as collapsible <details> blocks ("Used N tool(s)")
+//     with each call as a fully italicized line (no emojis),
+//   - narration renders as plain paragraphs,
+//   - the final answer renders with a ✅ prefix and native tg-button-row
+//     buttons,
+//   - the "Thinking…" placeholder is replaced by the first flush (the manager
+//     adopts it as the log's message).
+
+// maxTurnLogToolDescRunes caps a single tool description line so one verbose
+// explanation cannot dominate the collapsible block.
+const maxTurnLogToolDescRunes = 200
+
+// RenderTurnLog implements channels.TurnLogRenderer. Rich markdown is
+// preferred (native <details>, italics, tg-button-row); when the rich
+// renderer is disabled the segments degrade to plain text lines. While no
+// final answer has arrived yet, a "Working" line with a random custom emoji
+// (from the configured working_emoji set/ids) closes the log.
+func (c *TelegramChannel) RenderTurnLog(segments []channels.TurnLogSegment) string {
+	working := c.pickWorkingEmoji()
+	if c.richEnabled() {
+		return renderTurnLogRich(segments, workingFooterRich(working))
+	}
+	return renderTurnLogPlain(segments, workingFooterPlain(working))
+}
+
+// TurnLogSend implements channels.TurnLogCapableChannel: sends a new turn log
+// message, preferring the rich renderer with a legacy fallback.
+func (c *TelegramChannel) TurnLogSend(
+	ctx context.Context,
+	chatID string,
+	content string,
+) (string, error) {
+	id, threadID, err := resolveTelegramOutboundTarget(chatID, nil)
+	if err != nil {
+		return "", fmt.Errorf("invalid chat ID %s: %w", chatID, channels.ErrSendFailed)
+	}
+	useMarkdownV2 := c.tgCfg.UseMarkdownV2
+	tableMode, tableMaxWidth := c.tableRenderOpts()
+
+	if c.richEnabled() && !richContentUnsupported(content) {
+		msgID, err := c.sendRichText(ctx, id, threadID, content, "")
+		if err == nil {
+			return strconv.Itoa(msgID), nil
+		}
+		if !richParseFailure(err) {
+			return "", fmt.Errorf("telegram turn log send: %w", channels.ErrTemporary)
+		}
+		logger.WarnCF("telegram", "rich turn log send rejected, falling back to legacy parsing", map[string]any{
+			"error": err.Error(),
+		})
+	}
+
+	msgID, err := c.sendChunk(ctx, sendChunkParams{
+		chatID:        id,
+		threadID:      threadID,
+		content:       parseContentWithTables(content, useMarkdownV2, tableMode, tableMaxWidth),
+		mdFallback:    content,
+		useMarkdownV2: useMarkdownV2,
+	})
+	if err != nil {
+		return "", fmt.Errorf("telegram turn log send: %w", channels.ErrTemporary)
+	}
+	return msgID, nil
+}
+
+// TurnLogEdit implements channels.TurnLogCapableChannel: edits the growing
+// turn log message. EditMessage already handles the rich-first strategy, the
+// legacy fallback, no-op edits ("message is not modified"), and post-connect
+// error swallowing, so the rendered content passes through unchanged. When
+// the message no longer exists (deleted by the user, etc.) the error is
+// wrapped with ErrSendFailed so the turn log forgets the dead message and
+// sends a fresh one instead of retrying the same edit forever.
+func (c *TelegramChannel) TurnLogEdit(
+	ctx context.Context,
+	chatID string,
+	messageID string,
+	content string,
+) error {
+	err := c.EditMessage(ctx, chatID, messageID, content)
+	if err != nil && isTurnLogMessageGone(err) {
+		return fmt.Errorf("turn log message gone: %w: %w", channels.ErrSendFailed, err)
+	}
+	return err
+}
+
+// isTurnLogMessageGone reports whether err indicates the target message
+// cannot be edited because it no longer exists.
+func isTurnLogMessageGone(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{
+		"message to delete not found",
+		"message to edit not found",
+		"message can't be edited",
+		"MESSAGE_ID_INVALID",
+		"chat not found",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// renderTurnLogRich renders segments as Bot API rich message markdown:
+// consecutive tool segments merge into one collapsible block, narration and
+// the final answer are plain paragraphs, the final answer gets a ✅ prefix
+// and its inline <button> markup becomes tg-button-row. workingFooter (a
+// "Working" line with a custom emoji) closes the log while no final answer
+// has arrived yet.
+func renderTurnLogRich(segments []channels.TurnLogSegment, workingFooter string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(segments) {
+		seg := segments[i]
+		if seg.Kind == channels.TurnLogSegmentTools {
+			tools := drainTurnLogTools(segments, &i)
+			writeTurnLogRichBlock(&b, tools)
+			continue
+		}
+		if text := strings.TrimSpace(seg.Text); text != "" {
+			if seg.Final {
+				b.WriteString("✅ ")
+				if strings.Contains(text, "<button") {
+					text = convertButtonMarkupForRich(text)
+				}
+			}
+			b.WriteString(text)
+			b.WriteString("\n\n")
+		}
+		i++
+	}
+	body := strings.TrimRight(b.String(), "\n")
+	if body != "" && workingFooter != "" && !turnLogHasFinal(segments) {
+		body += "\n\n" + workingFooter
+	}
+	return body
+}
+
+// renderTurnLogPlain renders segments without rich markdown: tool chains
+// become a "▸ Used N tool(s)" header with indented lines, the final answer
+// gets a ✅ prefix and its button markup degrades to plain labels.
+func renderTurnLogPlain(segments []channels.TurnLogSegment, workingFooter string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(segments) {
+		seg := segments[i]
+		if seg.Kind == channels.TurnLogSegmentTools {
+			tools := drainTurnLogTools(segments, &i)
+			if len(tools) == 0 {
+				continue
+			}
+			b.WriteString(turnLogToolsSummary(len(tools)))
+			b.WriteString("\n")
+			for _, tool := range tools {
+				if line := formatTurnLogToolLine(tool); line != "" {
+					b.WriteString("  ")
+					b.WriteString(line)
+					b.WriteString("\n")
+				}
+			}
+			b.WriteString("\n")
+			continue
+		}
+		if text := strings.TrimSpace(seg.Text); text != "" {
+			if seg.Final {
+				if strings.Contains(text, "<button") {
+					text = stripButtonMarkup(text)
+				}
+				text = "✅ " + text
+			}
+			b.WriteString(text)
+			b.WriteString("\n\n")
+		}
+		i++
+	}
+	body := strings.TrimRight(b.String(), "\n")
+	if body != "" && workingFooter != "" && !turnLogHasFinal(segments) {
+		body += "\n\n" + workingFooter
+	}
+	return body
+}
+
+// turnLogHasFinal reports whether any segment carries the final answer (the
+// Working indicator hides once the answer arrives).
+func turnLogHasFinal(segments []channels.TurnLogSegment) bool {
+	for _, seg := range segments {
+		if seg.Final {
+			return true
+		}
+	}
+	return false
+}
+
+// drainTurnLogTools consumes the run of consecutive tool segments starting at
+// *i and returns all their tool lines (which render as one collapsible block).
+func drainTurnLogTools(segments []channels.TurnLogSegment, i *int) []channels.TurnLogTool {
+	var tools []channels.TurnLogTool
+	for *i < len(segments) && segments[*i].Kind == channels.TurnLogSegmentTools {
+		tools = append(tools, segments[*i].Tools...)
+		*i++
+	}
+	return tools
+}
+
+func writeTurnLogRichBlock(b *strings.Builder, tools []channels.TurnLogTool) {
+	if len(tools) == 0 {
+		return
+	}
+	b.WriteString("<details>\n<summary>")
+	b.WriteString(turnLogToolsSummary(len(tools)))
+	b.WriteString("</summary>\n\n")
+	for _, tool := range tools {
+		line := formatTurnLogToolLine(tool)
+		if line == "" {
+			continue
+		}
+		b.WriteString("*")
+		b.WriteString(escapeTurnLogMarkdown(line))
+		b.WriteString("*\n\n")
+	}
+	b.WriteString("</details>\n\n")
+}
+
+func turnLogToolsSummary(count int) string {
+	if count == 1 {
+		return "Used 1 tool"
+	}
+	return fmt.Sprintf("Used %d tools", count)
+}
+
+// formatTurnLogToolLine joins name and description with an em dash, capping
+// the description length.
+func formatTurnLogToolLine(tool channels.TurnLogTool) string {
+	line := strings.TrimSpace(tool.Name)
+	desc := strings.TrimSpace(tool.Description)
+	if r := []rune(desc); len(r) > maxTurnLogToolDescRunes {
+		desc = strings.TrimSpace(string(r[:maxTurnLogToolDescRunes])) + "…"
+	}
+	switch {
+	case line != "" && desc != "":
+		line += " — " + desc
+	case desc != "":
+		line = desc
+	}
+	return line
+}
+
+// escapeTurnLogMarkdown escapes asterisks so a tool name or description
+// cannot break the surrounding italic span.
+func escapeTurnLogMarkdown(line string) string {
+	if !strings.Contains(line, "*") {
+		return line
+	}
+	return strings.ReplaceAll(line, "*", "\\*")
+}
