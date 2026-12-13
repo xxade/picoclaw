@@ -252,23 +252,20 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 // publishTurnLogNarration publishes the assistant's interim narration for
 // turn-log channels: tool-call turns often include text alongside the calls;
 // the channel manager appends it to the growing turn-log message as a plain
-// paragraph between tool blocks. Content that merely duplicates a tool call
-// explanation is skipped (the tool line already says it).
+// paragraph between tool blocks. The narration is published even when it
+// duplicates a tool call explanation: on turn-log channels the explanation is
+// rendered nowhere (tool lines carry name and arguments only), so this
+// paragraph is the only visible place for the text.
 func (al *AgentLoop) publishTurnLogNarration(
 	ctx context.Context,
 	ts *turnState,
 	modelName string,
 	content string,
-	toolCalls []providers.ToolCall,
 ) {
 	if ts == nil || ts.chatID == "" || al == nil || al.bus == nil {
 		return
 	}
 	if strings.TrimSpace(content) == "" {
-		return
-	}
-	if len(toolCalls) > 0 &&
-		utils.ToolCallExplanationDuplicatesContent(content, toolCalls) {
 		return
 	}
 

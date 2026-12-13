@@ -5931,6 +5931,50 @@ func TestProcessMessage_PicoPublishesReasoningAsThoughtMessage(t *testing.T) {
 	}
 }
 
+func TestPublishTurnLogNarration_PublishesInterimText(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	al := NewAgentLoop(&config.Config{}, msgBus, &mockProvider{})
+	ts := &turnState{
+		agent:      &AgentInstance{ID: "test-agent"},
+		channel:    "telegram",
+		chatID:     "873081697",
+		sessionKey: "sk-test",
+	}
+	content := "Смотрю, что там по системе."
+
+	al.publishTurnLogNarration(context.Background(), ts, "test-model", content)
+
+	deadline := time.After(3 * time.Second)
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != content {
+			t.Fatalf("narration content = %q, want %q", outbound.Content, content)
+		}
+		if outbound.Channel != "telegram" || outbound.ChatID != "873081697" {
+			t.Fatalf("narration route = %s/%s, want telegram/873081697", outbound.Channel, outbound.ChatID)
+		}
+		if outbound.Context.Raw[metadataKeyMessageKind] != messageKindThought {
+			t.Fatalf("narration kind = %q, want %q", outbound.Context.Raw[metadataKeyMessageKind], messageKindThought)
+		}
+	case <-deadline:
+		t.Fatal("interim narration must be published for turn-log channels")
+	}
+}
+
+func TestPublishTurnLogNarration_SkipsEmptyContent(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	al := NewAgentLoop(&config.Config{}, msgBus, &mockProvider{})
+	ts := &turnState{agent: &AgentInstance{ID: "test-agent"}, channel: "telegram", chatID: "873081697", sessionKey: "sk-test"}
+
+	al.publishTurnLogNarration(context.Background(), ts, "test-model", "   ")
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		t.Fatalf("empty narration must not be published, got %q", outbound.Content)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestProcessHeartbeat_DoesNotPublishToolFeedback(t *testing.T) {
 	tmpDir := t.TempDir()
 	heartbeatFile := filepath.Join(tmpDir, "heartbeat-task.txt")

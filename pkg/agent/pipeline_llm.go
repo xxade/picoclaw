@@ -719,7 +719,6 @@ func (p *Pipeline) CallLLM(
 			ts,
 			exec.llmModelName,
 			exec.response.Content,
-			assistantMsg.ToolCalls,
 		)
 	}
 
