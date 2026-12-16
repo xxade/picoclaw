@@ -70,6 +70,13 @@ func WithGroupTrigger(gt config.GroupTriggerConfig) BaseChannelOption {
 	return func(c *BaseChannel) { c.groupTrigger = gt }
 }
 
+// WithAllowChats restricts the channel to specific chats. Entries are
+// "group:<chatID>" or "direct:<chatID>"; a bare "<chatID>" matches any chat
+// type; "*" allows all. An empty list allows every chat (backward compatible).
+func WithAllowChats(chats []string) BaseChannelOption {
+	return func(c *BaseChannel) { c.allowChats = chats }
+}
+
 // WithReasoningChannelID sets the reasoning channel ID where thoughts should be sent.
 func WithReasoningChannelID(id string) BaseChannelOption {
 	return func(c *BaseChannel) { c.reasoningChannelID = id }
@@ -88,6 +95,7 @@ type BaseChannel struct {
 	running             atomic.Bool
 	name                string
 	allowList           []string
+	allowChats          []string
 	maxMessageLength    int
 	groupTrigger        config.GroupTriggerConfig
 	mediaStore          media.MediaStore
@@ -260,6 +268,48 @@ func (c *BaseChannel) IsAllowedSender(sender bus.SenderInfo) bool {
 	return false
 }
 
+// IsAllowedChat checks whether a chat is permitted by the allow-chats list.
+// Entries may be typed ("group:<chatID>", "direct:<chatID>"), bare ("<chatID>"
+// matches any type), or "*" (allow all). An empty list allows every chat.
+// Forum topics use a composite "chatID/threadID" ID; the base chat ID also
+// matches entries, so "group:<chatID>" covers all topics of the forum.
+func (c *BaseChannel) IsAllowedChat(chatID, chatType string) bool {
+	if len(c.allowChats) == 0 {
+		return true
+	}
+	chatID = strings.ToLower(strings.TrimSpace(chatID))
+	if chatID == "" {
+		return false
+	}
+	chatType = strings.ToLower(strings.TrimSpace(chatType))
+	if chatType == "" {
+		chatType = "direct"
+	}
+	baseID := chatID
+	if idx := strings.Index(chatID, "/"); idx > 0 {
+		baseID = chatID[:idx]
+	}
+	typed := chatType + ":" + chatID
+	typedBase := chatType + ":" + baseID
+	for _, allowed := range c.allowChats {
+		entry := strings.ToLower(strings.TrimSpace(allowed))
+		switch {
+		case entry == "":
+			continue
+		case entry == "*":
+			return true
+		case entry == typed || entry == typedBase:
+			return true
+		case !strings.Contains(entry, ":"):
+			// Bare chat ID: match regardless of chat type.
+			if entry == chatID || entry == baseID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *BaseChannel) HandleMessageWithContext(
 	ctx context.Context,
 	deliveryChatID, content string,
@@ -297,6 +347,13 @@ func (c *BaseChannel) HandleMessageWithContext(
 	if inboundCtx.ChatID == "" {
 		inboundCtx.ChatID = deliveryChatID
 	}
+
+	// Chat allow-list filter: drop messages from disallowed chats before any
+	// placeholder, typing indicator, or message publishing leaks to them.
+	if !c.IsAllowedChat(inboundCtx.ChatID, inboundCtx.ChatType) {
+		return nil
+	}
+
 	if inboundCtx.SenderID == "" {
 		inboundCtx.SenderID = resolvedSenderID
 	}

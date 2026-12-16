@@ -225,6 +225,7 @@ type Channel struct {
 	Enabled            bool                `json:"enabled"                 yaml:"-"`
 	Type               string              `json:"type"                    yaml:"-"`
 	AllowFrom          FlexibleStringSlice `json:"allow_from,omitempty"    yaml:"-"`
+	AllowChats         FlexibleStringSlice `json:"allow_chats,omitempty"   yaml:"-"`
 	ReasoningChannelID string              `json:"reasoning_channel_id"    yaml:"-"`
 	GroupTrigger       GroupTriggerConfig  `json:"group_trigger,omitempty" yaml:"-"`
 	Typing             TypingConfig        `json:"typing,omitempty"        yaml:"-"`
@@ -542,6 +543,7 @@ var BaseFieldNames = map[string]struct{}{
 	"enabled":              {},
 	"type":                 {},
 	"allow_from":           {},
+	"allow_chats":          {},
 	"reasoning_channel_id": {},
 	"group_trigger":        {},
 	"typing":               {},

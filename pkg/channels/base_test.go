@@ -265,6 +265,153 @@ func TestIsAllowedSender(t *testing.T) {
 	}
 }
 
+func TestIsAllowedChat(t *testing.T) {
+	tests := []struct {
+		name      string
+		allowList []string
+		chatID    string
+		chatType  string
+		want      bool
+	}{
+		{
+			name:     "empty list allows all chats",
+			chatID:   "-100123456",
+			chatType: "group",
+			want:     true,
+		},
+		{
+			name:      "wildcard allows all chats",
+			allowList: []string{"*"},
+			chatID:    "12345",
+			chatType:  "direct",
+			want:      true,
+		},
+		{
+			name:      "typed group entry matches group chat",
+			allowList: []string{"group:-100123456"},
+			chatID:    "-100123456",
+			chatType:  "group",
+			want:      true,
+		},
+		{
+			name:      "typed group entry blocks direct chat",
+			allowList: []string{"group:-100123456"},
+			chatID:    "-100123456",
+			chatType:  "direct",
+			want:      false,
+		},
+		{
+			name:      "typed direct entry matches direct chat",
+			allowList: []string{"direct:873081697"},
+			chatID:    "873081697",
+			chatType:  "direct",
+			want:      true,
+		},
+		{
+			name:      "empty chat type defaults to direct",
+			allowList: []string{"direct:873081697"},
+			chatID:    "873081697",
+			chatType:  "",
+			want:      true,
+		},
+		{
+			name:      "bare id matches group regardless of type prefix",
+			allowList: []string{"-100123456"},
+			chatID:    "-100123456",
+			chatType:  "group",
+			want:      true,
+		},
+		{
+			name:      "forum topic matches base group entry",
+			allowList: []string{"group:-100123456"},
+			chatID:    "-100123456/42",
+			chatType:  "group",
+			want:      true,
+		},
+		{
+			name:      "forum topic matches bare base id",
+			allowList: []string{"-100123456"},
+			chatID:    "-100123456/42",
+			chatType:  "group",
+			want:      true,
+		},
+		{
+			name:      "case insensitive entry",
+			allowList: []string{"GROUP:-100123456"},
+			chatID:    "-100123456",
+			chatType:  "group",
+			want:      true,
+		},
+		{
+			name:      "unlisted group blocked",
+			allowList: []string{"group:-100999"},
+			chatID:    "-100123456",
+			chatType:  "group",
+			want:      false,
+		},
+		{
+			name:      "empty chat id blocked when list set",
+			allowList: []string{"group:-100123456"},
+			chatID:    "",
+			chatType:  "group",
+			want:      false,
+		},
+		{
+			name:      "empty entries skipped",
+			allowList: []string{"", "  ", "group:-100123456"},
+			chatID:    "-100123456",
+			chatType:  "group",
+			want:      true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ch := NewBaseChannel("test", nil, nil, nil, WithAllowChats(tt.allowList))
+			if got := ch.IsAllowedChat(tt.chatID, tt.chatType); got != tt.want {
+				t.Fatalf("IsAllowedChat(%q, %q) = %v, want %v", tt.chatID, tt.chatType, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandleInboundContext_DisallowedChatNotPublished(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	defer msgBus.Close()
+
+	ch := NewBaseChannel("test", nil, msgBus, nil, WithAllowChats([]string{"group:-100123456"}))
+
+	// Disallowed chat: nothing must be published (no placeholder leak either,
+	// since no placeholder recorder is attached here).
+	err := ch.HandleInboundContext(context.Background(), "-100999", "hello", nil, bus.InboundContext{
+		ChatID:   "-100999",
+		ChatType: "group",
+		SenderID: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("HandleInboundContext() error = %v", err)
+	}
+	select {
+	case msg := <-msgBus.InboundChan():
+		t.Fatalf("disallowed chat message was published: %+v", msg.Context)
+	default:
+	}
+
+	// Allowed chat: message flows through.
+	err = ch.HandleInboundContext(context.Background(), "-100123456", "hello", nil, bus.InboundContext{
+		ChatID:   "-100123456",
+		ChatType: "group",
+		SenderID: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("HandleInboundContext() error = %v", err)
+	}
+	msg := <-msgBus.InboundChan()
+	if msg.ChatID != "-100123456" {
+		t.Fatalf("ChatID = %q, want %q", msg.ChatID, "-100123456")
+	}
+}
+
 func TestHandleInboundContext_PublishesNormalizedContext(t *testing.T) {
 	tests := []struct {
 		name       string
