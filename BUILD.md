@@ -78,6 +78,11 @@ systemctl is-active picoclaw-rostics-gateway
 
 ## История сборок
 
+- **16.12.2026, `d44ca613`** — фикс workspace-guard: резолв симлинков самого
+  cwd (`guardCommand`), иначе cwd = симлинкнутый каталог скилла блокировал
+  все команды («path outside working dir») — ступор kitchen-агентов.
+  Тест `TestShellTool_CwdSymlinkInsideWorkspaceAllowed`. Установлен,
+  rostics-гейтвей перезапущен. Бэкап: `/usr/local/bin/backup-20261216/`.
 - **12.12.2026, `412b8477`** — фикс симлинков в `pkg/skills/loader.go` + тест.
   Установлен в `/usr/local/bin/picoclaw`, rostics-гейтвей перезапущен.
 - **21.10.2026 (предыдущая)** — сборка из дерева `ba09d58f` (telegram rich
