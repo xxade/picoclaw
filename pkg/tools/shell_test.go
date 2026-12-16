@@ -510,6 +510,46 @@ func TestShellTool_OptionValueRelativeSymlinkEscapeBlocked(t *testing.T) {
 	}
 }
 
+// TestShellTool_CwdSymlinkInsideWorkspaceAllowed verifies that a working
+// directory that is a symlink inside the workspace does not make the guard
+// report every command as "path outside working dir": the cwd itself must be
+// resolved through symlinks before the rel() comparison (real incident:
+// agent cwd = workspace/skills/<symlinked-skill> → ./kitchen.sh blocked).
+func TestShellTool_CwdSymlinkInsideWorkspaceAllowed(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	skillReal := filepath.Join(workspace, "repo", "skills", "home")
+	if err := os.MkdirAll(skillReal, 0o755); err != nil {
+		t.Fatalf("failed to create skill dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillReal, "kitchen.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("failed to create wrapper: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "skills"), 0o755); err != nil {
+		t.Fatalf("failed to create skills dir: %v", err)
+	}
+	linkDir := filepath.Join(workspace, "skills", "kitchen-home")
+	if err := os.Symlink(skillReal, linkDir); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+
+	tool, err := NewExecTool(workspace, true)
+	if err != nil {
+		t.Fatalf("unable to configure exec tool: %s", err)
+	}
+	if got := tool.guardCommand("./kitchen.sh doctor", linkDir); got != "" {
+		t.Fatalf("cwd-symlink command should be allowed, guard said: %s", got)
+	}
+	result := tool.Execute(context.Background(), map[string]any{
+		"action":  "run",
+		"command": "./kitchen.sh doctor",
+		"cwd":     linkDir,
+	})
+	if result.IsError && strings.Contains(result.ForLLM, "outside working dir") {
+		t.Fatalf("cwd-symlink execute should be allowed, got: %s", result.ForLLM)
+	}
+}
+
 // TestShellTool_DevNullAllowed verifies that /dev/null redirections are not blocked (issue #964).
 func TestShellTool_DevNullAllowed(t *testing.T) {
 	tmpDir := t.TempDir()

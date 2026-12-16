@@ -1178,6 +1178,12 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 		if err != nil {
 			return ""
 		}
+		// cwd сам может быть симлинком (например, симлинкнутый каталог скилла
+		// внутри workspace): резолвим его, иначе сравнение уже резолвнутых
+		// путей в commandPath/EvalSymlinks ложно рапортует «outside working dir».
+		if resolved, err := filepath.EvalSymlinks(cwdPath); err == nil {
+			cwdPath = resolved
+		}
 
 		// Web URL schemes whose path components (starting with //) should be exempt
 		// from workspace sandbox checks. file: is intentionally excluded so that
