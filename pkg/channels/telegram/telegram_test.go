@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2033,4 +2034,86 @@ func TestHandleCallbackQuery_ForumFallsBackToBaseChatKey(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for inbound button-press message")
 	}
+}
+
+func TestDisableButtonsInContent(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "callback button becomes disabled, label stays",
+			content: `<tg-button-row><tg-button type="callback_data" data="confirm" style="success">Отправить</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="disabled">Отправить</tg-button></tg-button-row>`,
+		},
+		{
+			name:    "url buttons stay untouched",
+			content: `<tg-button-row><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
+		},
+		{
+			name:    "mixed row: callback disabled, url kept",
+			content: `<tg-button-row><tg-button type="callback_data" data="yes" style="success">Да</tg-button><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="disabled">Да</tg-button><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
+		},
+		{
+			name:    "no buttons unchanged",
+			content: "обычный текст без кнопок",
+			want:    "обычный текст без кнопок",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, disableButtonsInContent(tt.content))
+		})
+	}
+}
+
+func TestRecordButtonMessage_GraysOutSupersededMessage(t *testing.T) {
+	var mu sync.Mutex
+	var editedBody string
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "editMessageText") {
+				mu.Lock()
+				editedBody = string(data.BodyRaw)
+				mu.Unlock()
+			}
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	_, ch := newCallbackTestChannel(t, caller)
+
+	oldContent := `<tg-button-row><tg-button type="callback_data" data="confirm" style="success">Отправить заказ</tg-button></tg-button-row>`
+	newContent := `<tg-button-row><tg-button type="callback_data" data="track" style="primary">Отследить</tg-button></tg-button-row>`
+
+	ch.recordButtonMessage("12345", 41, oldContent)
+	ch.recordButtonMessage("12345", 42, newContent)
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(editedBody, "disabled") && strings.Contains(editedBody, "Отправить заказ")
+	}, 2*time.Second, 50*time.Millisecond, "superseded button message should be grayed out")
+
+	mu.Lock()
+	body := editedBody
+	mu.Unlock()
+	assert.NotContains(t, body, "callback_data", "grayed-out edit must not keep live callback buttons")
+}
+
+func TestRecordButtonMessage_SameMessageNotGrayedOut(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			t.Errorf("re-recording the same message must not trigger an edit, got: %s", url)
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	_, ch := newCallbackTestChannel(t, caller)
+
+	content := `<tg-button-row><tg-button type="callback_data" data="confirm">OK</tg-button></tg-button-row>`
+	ch.recordButtonMessage("12345", 42, content)
+	ch.recordButtonMessage("12345", 42, content)
 }

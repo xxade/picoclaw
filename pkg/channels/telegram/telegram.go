@@ -83,9 +83,11 @@ type TelegramChannel struct {
 }
 
 // buttonMessageRecord is one entry of buttonMessages: the message carrying
-// live buttons and when it was (re)sent with them.
+// live buttons, its rendered rich content (for graying out on supersession),
+// and when it was (re)sent with them.
 type buttonMessageRecord struct {
 	messageID int
+	content   string
 	sentAt    time.Time
 }
 
@@ -108,11 +110,62 @@ func telegramChatKey(chatID int64, threadID int) string {
 // recordButtonMessage remembers messageID as the chat's live button message.
 // No-op for messages without button markup. Called from every send/edit path
 // that can surface buttons (Send, EditMessage, TurnLogSend, stream finalize).
+// When a different button-bearing message replaces the current one, the old
+// message is grayed out asynchronously (best-effort).
 func (c *TelegramChannel) recordButtonMessage(chatKey string, messageID int, content string) {
 	if messageID <= 0 || !contentHasButtons(content) {
 		return
 	}
-	c.buttonMessages.Store(chatKey, buttonMessageRecord{messageID: messageID, sentAt: time.Now()})
+	if v, ok := c.buttonMessages.Load(chatKey); ok {
+		if prev, ok := v.(buttonMessageRecord); ok &&
+			prev.messageID != messageID && contentHasButtons(prev.content) {
+			c.grayOutButtons(chatKey, prev)
+		}
+	}
+	c.buttonMessages.Store(chatKey, buttonMessageRecord{
+		messageID: messageID,
+		content:   content,
+		sentAt:    time.Now(),
+	})
+}
+
+// tgCallbackButtonRe matches a rendered callback button in rich content; its
+// label is plain escaped text, so no nested tags can appear inside.
+var tgCallbackButtonRe = regexp.MustCompile(`<tg-button\s+type="callback_data"[^>]*>([^<]*)</tg-button>`)
+
+// disableButtonsInContent replaces callback buttons with Telegram's native
+// disabled type (<tg-button type="disabled">): the label stays, the button
+// renders gray and taps do nothing. URL buttons are left untouched.
+func disableButtonsInContent(content string) string {
+	if !strings.Contains(content, "<tg-button") {
+		return content
+	}
+	return tgCallbackButtonRe.ReplaceAllString(content, `<tg-button type="disabled">$1</tg-button>`)
+}
+
+// grayOutButtons edits a superseded button message so its callback buttons
+// render as disabled. Best-effort and asynchronous: a failed edit (message
+// deleted, rate limit) must never affect message delivery.
+func (c *TelegramChannel) grayOutButtons(chatKey string, prev buttonMessageRecord) {
+	grayed := disableButtonsInContent(prev.content)
+	if grayed == prev.content {
+		return
+	}
+	cid, _, err := parseTelegramChatID(strings.Split(chatKey, "/")[0])
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := c.editRichMessage(ctx, cid, prev.messageID, grayed); err != nil {
+			logger.DebugCF("telegram", "Failed to gray out stale buttons", map[string]any{
+				"chat_key":   chatKey,
+				"message_id": prev.messageID,
+				"error":      err.Error(),
+			})
+		}
+	}()
 }
 
 // isButtonPressFresh reports whether a press may be routed: it must come from
@@ -364,7 +417,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(richChunk) {
 			msgID, err := c.sendRichText(ctx, chatID, threadID, richChunk, replyToID)
 			if err == nil {
-				c.recordButtonMessage(telegramChatKey(chatID, threadID), msgID, chunk)
+				c.recordButtonMessage(telegramChatKey(chatID, threadID), msgID, richChunk)
 				messageIDs = append(messageIDs, strconv.Itoa(msgID))
 				replyToID = ""
 				continue
@@ -577,7 +630,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 	plainContent = foldTgEmojiTags(plainContent) // legacy paths degrade to alt text
 	if c.richEnabled() && !richContentUnsupported(richContent) {
 		if err := c.editRichMessage(ctx, cid, mid, richContent); err == nil {
-			c.recordButtonMessage(strings.TrimSpace(chatID), mid, content)
+			c.recordButtonMessage(strings.TrimSpace(chatID), mid, richContent)
 			return nil
 		} else if !richParseFailure(err) {
 			if strings.Contains(err.Error(), "message is not modified") {
@@ -2053,14 +2106,15 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 
 func (s *telegramStreamer) Finalize(ctx context.Context, content string) error {
 	if s.rich && !richContentUnsupported(content) {
+		richContent := convertButtonMarkupForRich(content)
 		resp, err := s.bot.SendRichMessage(ctx, &telego.SendRichMessageParams{
 			ChatID:          tu.ID(s.chatID),
 			MessageThreadID: s.threadID,
-			RichMessage:     telego.InputRichMessage{Markdown: convertButtonMarkupForRich(content)},
+			RichMessage:     telego.InputRichMessage{Markdown: richContent},
 		})
 		if err == nil {
 			if s.recordBtn != nil && resp != nil {
-				s.recordBtn(s.chatKey, resp.MessageID, content)
+				s.recordBtn(s.chatKey, resp.MessageID, richContent)
 			}
 			s.Cancel(ctx)
 			return nil
