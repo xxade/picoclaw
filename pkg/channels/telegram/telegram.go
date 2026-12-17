@@ -50,6 +50,10 @@ var (
 const (
 	defaultMediaGroupDelay = 500 * time.Millisecond
 	telegramCaptionLimit   = 1024
+
+	// buttonPressTTL is how long a button-bearing message stays press-valid.
+	// Presses on older messages (accidental taps on chat history) are ignored.
+	buttonPressTTL = 24 * time.Hour
 )
 
 type TelegramChannel struct {
@@ -65,6 +69,10 @@ type TelegramChannel struct {
 	progress  *channels.ToolFeedbackAnimator
 	working   workingEmojiState // "Working" indicator emoji pool (config-driven)
 
+	// buttonMessages tracks the most recent button-bearing message per chat
+	// ("chatID" or "chatID/threadID") so stale button presses can be rejected.
+	buttonMessages sync.Map
+
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandRegDelayFn func(int) time.Duration
 	commandRegCancel  context.CancelFunc
@@ -72,6 +80,63 @@ type TelegramChannel struct {
 	mediaGroupMu    sync.Mutex
 	mediaGroups     map[string]*telegramMediaGroup
 	mediaGroupDelay time.Duration
+}
+
+// buttonMessageRecord is one entry of buttonMessages: the message carrying
+// live buttons and when it was (re)sent with them.
+type buttonMessageRecord struct {
+	messageID int
+	sentAt    time.Time
+}
+
+// contentHasButtons reports whether content carries inline button markup —
+// either the model's <button> form or the rich-path <tg-button> conversion.
+func contentHasButtons(content string) bool {
+	return strings.Contains(content, "<button") || strings.Contains(content, "<tg-button")
+}
+
+// telegramChatKey builds the chat key used by the button freshness guard:
+// the composite "chatID/threadID" for forum topics, plain otherwise. It
+// mirrors the composite ID handleCallbackQuery computes from a callback.
+func telegramChatKey(chatID int64, threadID int) string {
+	if threadID != 0 {
+		return fmt.Sprintf("%d/%d", chatID, threadID)
+	}
+	return strconv.FormatInt(chatID, 10)
+}
+
+// recordButtonMessage remembers messageID as the chat's live button message.
+// No-op for messages without button markup. Called from every send/edit path
+// that can surface buttons (Send, EditMessage, TurnLogSend, stream finalize).
+func (c *TelegramChannel) recordButtonMessage(chatKey string, messageID int, content string) {
+	if messageID <= 0 || !contentHasButtons(content) {
+		return
+	}
+	c.buttonMessages.Store(chatKey, buttonMessageRecord{messageID: messageID, sentAt: time.Now()})
+}
+
+// isButtonPressFresh reports whether a press may be routed: it must come from
+// the chat's most recent button-bearing message within buttonPressTTL. Forum
+// presses fall back to the base chat key so buttons recorded without thread
+// context still validate.
+func (c *TelegramChannel) isButtonPressFresh(chatKey string, messageID int) bool {
+	if messageID <= 0 {
+		return false
+	}
+	v, ok := c.buttonMessages.Load(chatKey)
+	if !ok {
+		if idx := strings.Index(chatKey, "/"); idx > 0 {
+			v, ok = c.buttonMessages.Load(chatKey[:idx])
+		}
+	}
+	if !ok {
+		return false
+	}
+	rec, ok := v.(buttonMessageRecord)
+	if !ok {
+		return false
+	}
+	return rec.messageID == messageID && time.Since(rec.sentAt) <= buttonPressTTL
 }
 
 type telegramMediaGroup struct {
@@ -299,6 +364,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(richChunk) {
 			msgID, err := c.sendRichText(ctx, chatID, threadID, richChunk, replyToID)
 			if err == nil {
+				c.recordButtonMessage(telegramChatKey(chatID, threadID), msgID, chunk)
 				messageIDs = append(messageIDs, strconv.Itoa(msgID))
 				replyToID = ""
 				continue
@@ -511,6 +577,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 	plainContent = foldTgEmojiTags(plainContent) // legacy paths degrade to alt text
 	if c.richEnabled() && !richContentUnsupported(richContent) {
 		if err := c.editRichMessage(ctx, cid, mid, richContent); err == nil {
+			c.recordButtonMessage(strings.TrimSpace(chatID), mid, content)
 			return nil
 		} else if !richParseFailure(err) {
 			if strings.Contains(err.Error(), "message is not modified") {
@@ -1036,11 +1103,40 @@ func (c *TelegramChannel) handleMessage(ctx context.Context, message *telego.Mes
 func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.CallbackQuery) error {
 	data := strings.TrimSpace(query.Data)
 
-	// Answer immediately to stop the spinner on the user's client. Best-effort:
-	// a failed answer must not prevent the press from being routed.
+	// Resolve chat, topic, and source message before answering so the
+	// freshness guard can validate the press (see isButtonPressFresh).
+	chat := query.Message.GetChat()
+	peerKind := "direct"
+	if chat.Type != "private" {
+		peerKind = "group"
+	}
+	compositeChatID := strconv.FormatInt(chat.ID, 10)
+	messageID := 0
+	threadID := 0
+	if query.Message.IsAccessible() {
+		if srcMsg := query.Message.Message(); srcMsg != nil {
+			messageID = srcMsg.MessageID
+			threadID = srcMsg.MessageThreadID
+		}
+	}
+	if chat.IsForum && threadID != 0 {
+		compositeChatID = fmt.Sprintf("%d/%d", chat.ID, threadID)
+	}
+
+	// Stale button guard: only presses on the chat's most recent
+	// button-bearing message within buttonPressTTL are routed; accidental
+	// taps on older messages are ignored.
+	fresh := chat.ID != 0 && c.isButtonPressFresh(compositeChatID, messageID)
+
+	// Answer to stop the spinner on the user's client. Best-effort: a failed
+	// answer must not prevent the press from being routed.
+	answerText := data
+	if !fresh {
+		answerText = "Кнопка устарела"
+	}
 	answerParams := &telego.AnswerCallbackQueryParams{
 		CallbackQueryID: query.ID,
-		Text:            data,
+		Text:            answerText,
 	}
 	if err := c.bot.AnswerCallbackQuery(ctx, answerParams); err != nil {
 		logger.DebugCF("telegram", "Failed to answer callback query", map[string]any{
@@ -1053,8 +1149,16 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 		return nil
 	}
 
-	chat := query.Message.GetChat()
 	if chat.ID == 0 {
+		return nil
+	}
+
+	if !fresh {
+		logger.DebugCF("telegram", "Stale button press ignored", map[string]any{
+			"chat_id":    compositeChatID,
+			"message_id": messageID,
+			"data":       data,
+		})
 		return nil
 	}
 
@@ -1066,27 +1170,6 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 		CanonicalID: identity.BuildCanonicalID("telegram", platformID),
 		Username:    user.Username,
 		DisplayName: user.FirstName,
-	}
-
-	chatIDStr := strconv.FormatInt(chat.ID, 10)
-	peerKind := "direct"
-	if chat.Type != "private" {
-		peerKind = "group"
-	}
-
-	// Mirror the inbound-message routing rules: forum topics get a
-	// "chatID/threadID" composite chat ID so each topic keeps its own session.
-	compositeChatID := chatIDStr
-	messageID := 0
-	threadID := 0
-	if query.Message.IsAccessible() {
-		if srcMsg := query.Message.Message(); srcMsg != nil {
-			messageID = srcMsg.MessageID
-			threadID = srcMsg.MessageThreadID
-		}
-	}
-	if chat.IsForum && threadID != 0 {
-		compositeChatID = fmt.Sprintf("%d/%d", chat.ID, threadID)
 	}
 
 	content := fmt.Sprintf("[button pressed: %s]", data)
@@ -1895,6 +1978,8 @@ func (c *TelegramChannel) BeginStream(ctx context.Context, chatID string) (chann
 		rich:             c.richEnabled(),
 		throttleInterval: time.Duration(streamCfg.ThrottleSeconds) * time.Second,
 		minGrowth:        streamCfg.MinGrowthChars,
+		chatKey:          strings.TrimSpace(chatID),
+		recordBtn:        c.recordButtonMessage,
 	}, nil
 }
 
@@ -1913,6 +1998,8 @@ type telegramStreamer struct {
 	lastAt           time.Time
 	failed           bool
 	draftTouched     bool
+	chatKey          string
+	recordBtn        func(chatKey string, messageID int, content string)
 	mu               sync.Mutex
 }
 
@@ -1966,12 +2053,15 @@ func (s *telegramStreamer) Update(ctx context.Context, content string) error {
 
 func (s *telegramStreamer) Finalize(ctx context.Context, content string) error {
 	if s.rich && !richContentUnsupported(content) {
-		_, err := s.bot.SendRichMessage(ctx, &telego.SendRichMessageParams{
+		resp, err := s.bot.SendRichMessage(ctx, &telego.SendRichMessageParams{
 			ChatID:          tu.ID(s.chatID),
 			MessageThreadID: s.threadID,
 			RichMessage:     telego.InputRichMessage{Markdown: convertButtonMarkupForRich(content)},
 		})
 		if err == nil {
+			if s.recordBtn != nil && resp != nil {
+				s.recordBtn(s.chatKey, resp.MessageID, content)
+			}
 			s.Cancel(ctx)
 			return nil
 		}

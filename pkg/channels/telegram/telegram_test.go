@@ -1800,6 +1800,10 @@ func TestHandleCallbackQuery_PublishesButtonPress(t *testing.T) {
 	}
 	messageBus, ch := newCallbackTestChannel(t, caller)
 
+	// The button-bearing message must be recorded as the chat's live button
+	// message, otherwise the freshness guard rejects the press as stale.
+	ch.recordButtonMessage("12345", 42, `<button data="order:yes">Да</button>`)
+
 	srcMsg := &telego.Message{
 		MessageID: 42,
 		Chat:      telego.Chat{ID: 12345, Type: "private"},
@@ -1835,6 +1839,8 @@ func TestHandleCallbackQuery_ForumTopicUsesCompositeChatID(t *testing.T) {
 	}
 	messageBus, ch := newCallbackTestChannel(t, caller)
 
+	ch.recordButtonMessage("-100123/5", 7, `<button data="confirm">OK</button>`)
+
 	srcMsg := &telego.Message{
 		MessageID: 7,
 		Chat:      telego.Chat{ID: -100123, Type: "supergroup", IsForum: true},
@@ -1855,6 +1861,175 @@ func TestHandleCallbackQuery_ForumTopicUsesCompositeChatID(t *testing.T) {
 		assert.Equal(t, "-100123/5", inbound.ChatID)
 		assert.Equal(t, "group", inbound.Context.ChatType)
 		assert.Equal(t, "5", inbound.Context.TopicID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound button-press message")
+	}
+}
+
+func TestIsButtonPressFresh(t *testing.T) {
+	tests := []struct {
+		name      string
+		records   map[string]buttonMessageRecord
+		chatKey   string
+		messageID int
+		want      bool
+	}{
+		{
+			name:    "no record rejects",
+			chatKey: "12345",
+			want:    false,
+		},
+		{
+			name:    "latest message fresh",
+			records: map[string]buttonMessageRecord{"12345": {messageID: 42, sentAt: time.Now()}},
+			chatKey: "12345", messageID: 42,
+			want: true,
+		},
+		{
+			name:    "older message rejected",
+			records: map[string]buttonMessageRecord{"12345": {messageID: 42, sentAt: time.Now()}},
+			chatKey: "12345", messageID: 41,
+			want: false,
+		},
+		{
+			name:    "expired record rejected",
+			records: map[string]buttonMessageRecord{"12345": {messageID: 42, sentAt: time.Now().Add(-25 * time.Hour)}},
+			chatKey: "12345", messageID: 42,
+			want: false,
+		},
+		{
+			name:    "forum topic falls back to base key",
+			records: map[string]buttonMessageRecord{"12345": {messageID: 42, sentAt: time.Now()}},
+			chatKey: "12345/7", messageID: 42,
+			want: true,
+		},
+		{
+			name:    "zero message id rejected",
+			records: map[string]buttonMessageRecord{"12345": {messageID: 42, sentAt: time.Now()}},
+			chatKey: "12345", messageID: 0,
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &TelegramChannel{}
+			for k, v := range tt.records {
+				c.buttonMessages.Store(k, v)
+			}
+			if got := c.isButtonPressFresh(tt.chatKey, tt.messageID); got != tt.want {
+				t.Fatalf("isButtonPressFresh(%q, %d) = %v, want %v", tt.chatKey, tt.messageID, got, tt.want)
+			}
+		})
+	}
+}
+
+func newStalePressTestChannel(t *testing.T) (*stubCaller, *bus.MessageBus, *TelegramChannel, *string) {
+	t.Helper()
+	var answeredText string
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "answerCallbackQuery") {
+				var params map[string]any
+				require.NoError(t, json.Unmarshal(data.BodyRaw, &params))
+				answeredText, _ = params["text"].(string)
+			}
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	messageBus, ch := newCallbackTestChannel(t, caller)
+	return caller, messageBus, ch, &answeredText
+}
+
+func TestHandleCallbackQuery_StaleMessagePressIgnored(t *testing.T) {
+	_, messageBus, ch, answeredText := newStalePressTestChannel(t)
+
+	// Live button message is 41; the press arrives from an older message (40).
+	ch.recordButtonMessage("12345", 41, `<button data="confirm">OK</button>`)
+
+	srcMsg := &telego.Message{
+		MessageID: 40,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+	}
+	query := telego.CallbackQuery{
+		ID:      "cb-stale",
+		From:    telego.User{ID: 789, FirstName: "User"},
+		Message: srcMsg,
+		Data:    "confirm",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+	assert.Equal(t, "Кнопка устарела", *answeredText)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("stale press must not be routed: %+v", inbound)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestHandleCallbackQuery_ExpiredButtonPressIgnored(t *testing.T) {
+	_, messageBus, ch, answeredText := newStalePressTestChannel(t)
+
+	// Same message, but the record is older than buttonPressTTL.
+	ch.buttonMessages.Store("12345", buttonMessageRecord{
+		messageID: 42,
+		sentAt:    time.Now().Add(-buttonPressTTL - time.Hour),
+	})
+
+	srcMsg := &telego.Message{
+		MessageID: 42,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+	}
+	query := telego.CallbackQuery{
+		ID:      "cb-expired",
+		From:    telego.User{ID: 789, FirstName: "User"},
+		Message: srcMsg,
+		Data:    "confirm",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+	assert.Equal(t, "Кнопка устарела", *answeredText)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("expired press must not be routed: %+v", inbound)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestHandleCallbackQuery_ForumFallsBackToBaseChatKey(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	messageBus, ch := newCallbackTestChannel(t, caller)
+
+	// Recorded without thread context (e.g. sent before the topic was known);
+	// the composite press must still validate via the base-key fallback.
+	ch.recordButtonMessage("-100123", 7, `<button data="confirm">OK</button>`)
+
+	srcMsg := &telego.Message{
+		MessageID: 7,
+		Chat:      telego.Chat{ID: -100123, Type: "supergroup", IsForum: true},
+	}
+	srcMsg.MessageThreadID = 5
+	query := telego.CallbackQuery{
+		ID:      "cb-fallback",
+		From:    telego.User{ID: 789, FirstName: "User"},
+		Message: srcMsg,
+		Data:    "confirm",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, "-100123/5", inbound.ChatID)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for inbound button-press message")
 	}
