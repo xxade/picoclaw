@@ -129,18 +129,28 @@ func (c *TelegramChannel) recordButtonMessage(chatKey string, messageID int, con
 	})
 }
 
-// tgCallbackButtonRe matches a rendered callback button in rich content; its
-// label is plain escaped text, so no nested tags can appear inside.
-var tgCallbackButtonRe = regexp.MustCompile(`<tg-button\s+type="callback_data"[^>]*>([^<]*)</tg-button>`)
+// tgCallbackButtonRe matches a rendered callback button in rich content,
+// capturing its extra attributes and label (plain escaped text, no nested
+// tags). The style is preserved when converting to the disabled type so the
+// button keeps its original color, just grayed/non-tappable like a forwarded
+// message's buttons.
+var tgCallbackButtonRe = regexp.MustCompile(`(?s)<tg-button\s+type="callback_data"([^>]*)>([^<]*)</tg-button>`)
 
 // disableButtonsInContent replaces callback buttons with Telegram's native
-// disabled type (<tg-button type="disabled">): the label stays, the button
-// renders gray and taps do nothing. URL buttons are left untouched.
+// disabled type (<tg-button type="disabled">), keeping the original style so
+// the color survives. URL buttons are left untouched.
 func disableButtonsInContent(content string) string {
 	if !strings.Contains(content, "<tg-button") {
 		return content
 	}
-	return tgCallbackButtonRe.ReplaceAllString(content, `<tg-button type="disabled">$1</tg-button>`)
+	return tgCallbackButtonRe.ReplaceAllStringFunc(content, func(match string) string {
+		sub := tgCallbackButtonRe.FindStringSubmatch(match)
+		label := sub[2]
+		if style := strings.TrimSpace(parseMarkupAttrs(sub[1])["style"]); style != "" {
+			return `<tg-button type="disabled" style="` + style + `">` + label + `</tg-button>`
+		}
+		return `<tg-button type="disabled">` + label + `</tg-button>`
+	})
 }
 
 // grayOutButtons edits a superseded button message so its callback buttons

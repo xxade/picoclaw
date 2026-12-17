@@ -2043,9 +2043,14 @@ func TestDisableButtonsInContent(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "callback button becomes disabled, label stays",
+			name:    "callback button becomes disabled keeping style and label",
 			content: `<tg-button-row><tg-button type="callback_data" data="confirm" style="success">Отправить</tg-button></tg-button-row>`,
-			want:    `<tg-button-row><tg-button type="disabled">Отправить</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="disabled" style="success">Отправить</tg-button></tg-button-row>`,
+		},
+		{
+			name:    "callback button without style becomes plain disabled",
+			content: `<tg-button-row><tg-button type="callback_data" data="confirm">OK</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="disabled">OK</tg-button></tg-button-row>`,
 		},
 		{
 			name:    "url buttons stay untouched",
@@ -2053,9 +2058,9 @@ func TestDisableButtonsInContent(t *testing.T) {
 			want:    `<tg-button-row><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
 		},
 		{
-			name:    "mixed row: callback disabled, url kept",
+			name:    "mixed row: callback disabled with style, url kept",
 			content: `<tg-button-row><tg-button type="callback_data" data="yes" style="success">Да</tg-button><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
-			want:    `<tg-button-row><tg-button type="disabled">Да</tg-button><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
+			want:    `<tg-button-row><tg-button type="disabled" style="success">Да</tg-button><tg-button type="url" url="https://example.com">Сайт</tg-button></tg-button-row>`,
 		},
 		{
 			name:    "no buttons unchanged",
@@ -2102,6 +2107,7 @@ func TestRecordButtonMessage_GraysOutSupersededMessage(t *testing.T) {
 	body := editedBody
 	mu.Unlock()
 	assert.NotContains(t, body, "callback_data", "grayed-out edit must not keep live callback buttons")
+	assert.Contains(t, body, "success", "grayed-out button keeps its original style")
 }
 
 func TestRecordButtonMessage_SameMessageNotGrayedOut(t *testing.T) {
