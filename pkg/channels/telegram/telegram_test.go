@@ -2123,3 +2123,88 @@ func TestRecordButtonMessage_SameMessageNotGrayedOut(t *testing.T) {
 	ch.recordButtonMessage("12345", 42, content)
 	ch.recordButtonMessage("12345", 42, content)
 }
+
+func TestNoteOutboundButtons_RetireOnButtonlessSupersede(t *testing.T) {
+	var mu sync.Mutex
+	var editedIDs []int
+	var editedBody string
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "editMessageText") {
+				var params map[string]any
+				require.NoError(t, json.Unmarshal(data.BodyRaw, &params))
+				mu.Lock()
+				if id, ok := params["message_id"].(float64); ok {
+					editedIDs = append(editedIDs, int(id))
+				}
+				editedBody = string(data.BodyRaw)
+				mu.Unlock()
+			}
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	_, ch := newCallbackTestChannel(t, caller)
+
+	buttonContent := `<tg-button-row><tg-button type="callback_data" data="no_twix" style="danger">Не надо</tg-button></tg-button-row>`
+
+	// Live button question, then the bot's button-free answer supersedes it.
+	ch.noteOutboundButtons("12345", 41, buttonContent)
+	ch.noteOutboundButtons("12345", 42, "Понял, Твикс не добавляю.")
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(editedIDs) == 1 && editedIDs[0] == 41 &&
+			strings.Contains(editedBody, "disabled") && strings.Contains(editedBody, "Не надо")
+	}, 2*time.Second, 50*time.Millisecond, "button-free reply must gray out the pending button message")
+
+	_, ok := ch.buttonMessages.Load("12345")
+	assert.False(t, ok, "retired button message must leave the press guard")
+}
+
+func TestHandleCallbackQuery_PressAfterRetireIgnored(t *testing.T) {
+	_, messageBus, ch, answeredText := newStalePressTestChannel(t)
+
+	buttonContent := `<tg-button-row><tg-button type="callback_data" data="confirm">OK</tg-button></tg-button-row>`
+	ch.noteOutboundButtons("12345", 41, buttonContent)
+	ch.noteOutboundButtons("12345", 42, "Ответ без кнопок — вопрос закрыт.")
+
+	srcMsg := &telego.Message{
+		MessageID: 41,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+	}
+	query := telego.CallbackQuery{
+		ID:      "cb-after-retire",
+		From:    telego.User{ID: 789, FirstName: "User"},
+		Message: srcMsg,
+		Data:    "confirm",
+	}
+
+	err := ch.handleCallbackQuery(context.Background(), query)
+	require.NoError(t, err)
+	assert.Equal(t, "Кнопка устарела", *answeredText)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("press on a retired button must not be routed: %+v", inbound)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestRetireButtonMessage_SameMessageNoRewrite(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "editMessageText") {
+				t.Errorf("retiring the edited message itself must not rewrite it, got: %s", url)
+			}
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	_, ch := newCallbackTestChannel(t, caller)
+
+	ch.noteOutboundButtons("12345", 42, `<tg-button-row><tg-button type="callback_data" data="x">X</tg-button></tg-button-row>`)
+	ch.noteOutboundButtons("12345", 42, "То же сообщение, кнопки убраны правкой.")
+
+	_, ok := ch.buttonMessages.Load("12345")
+	assert.False(t, ok, "retired record must be removed even without a rewrite")
+}

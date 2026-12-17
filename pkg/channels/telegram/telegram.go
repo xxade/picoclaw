@@ -108,10 +108,10 @@ func telegramChatKey(chatID int64, threadID int) string {
 }
 
 // recordButtonMessage remembers messageID as the chat's live button message.
-// No-op for messages without button markup. Called from every send/edit path
-// that can surface buttons (Send, EditMessage, TurnLogSend, stream finalize).
-// When a different button-bearing message replaces the current one, the old
-// message is grayed out asynchronously (best-effort).
+// No-op for messages without button markup. Called from noteOutboundButtons
+// (the hook every send/edit path goes through) and from tests. When a
+// different button-bearing message replaces the current one, the old message
+// is grayed out asynchronously (best-effort).
 func (c *TelegramChannel) recordButtonMessage(chatKey string, messageID int, content string) {
 	if messageID <= 0 || !contentHasButtons(content) {
 		return
@@ -127,6 +127,42 @@ func (c *TelegramChannel) recordButtonMessage(chatKey string, messageID int, con
 		content:   content,
 		sentAt:    time.Now(),
 	})
+}
+
+// noteOutboundButtons updates the chat's live-button guard after a message
+// was sent or edited: button-bearing content becomes the new live message
+// (the previous one is grayed out), button-free content retires the current
+// live message — the bot moved on, so the pending question is dead both
+// visually (disabled buttons) and functionally (presses are rejected as
+// stale). Send, EditMessage, TurnLogSend, and stream finalize all route
+// through here.
+func (c *TelegramChannel) noteOutboundButtons(chatKey string, messageID int, richContent string) {
+	if contentHasButtons(richContent) {
+		c.recordButtonMessage(chatKey, messageID, richContent)
+		return
+	}
+	c.retireButtonMessage(chatKey, messageID)
+}
+
+// retireButtonMessage disables the chat's live button message after a
+// button-free message superseded it: the record is removed (so presses are
+// rejected as stale) and the old message is rewritten asynchronously with
+// disabled buttons (best-effort). When the retired message is the one being
+// edited (its buttons were removed by the edit itself), no rewrite is needed —
+// Telegram already renders them away.
+func (c *TelegramChannel) retireButtonMessage(chatKey string, newMessageID int) {
+	v, ok := c.buttonMessages.LoadAndDelete(chatKey)
+	if !ok {
+		return
+	}
+	prev, ok := v.(buttonMessageRecord)
+	if !ok || prev.messageID <= 0 || !contentHasButtons(prev.content) {
+		return
+	}
+	if prev.messageID == newMessageID {
+		return
+	}
+	c.grayOutButtons(chatKey, prev)
 }
 
 // tgCallbackButtonRe matches a rendered callback button in rich content,
@@ -427,7 +463,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(richChunk) {
 			msgID, err := c.sendRichText(ctx, chatID, threadID, richChunk, replyToID)
 			if err == nil {
-				c.recordButtonMessage(telegramChatKey(chatID, threadID), msgID, richChunk)
+				c.noteOutboundButtons(telegramChatKey(chatID, threadID), msgID, richChunk)
 				messageIDs = append(messageIDs, strconv.Itoa(msgID))
 				replyToID = ""
 				continue
@@ -640,7 +676,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 	plainContent = foldTgEmojiTags(plainContent) // legacy paths degrade to alt text
 	if c.richEnabled() && !richContentUnsupported(richContent) {
 		if err := c.editRichMessage(ctx, cid, mid, richContent); err == nil {
-			c.recordButtonMessage(strings.TrimSpace(chatID), mid, richContent)
+			c.noteOutboundButtons(strings.TrimSpace(chatID), mid, richContent)
 			return nil
 		} else if !richParseFailure(err) {
 			if strings.Contains(err.Error(), "message is not modified") {
@@ -2042,7 +2078,7 @@ func (c *TelegramChannel) BeginStream(ctx context.Context, chatID string) (chann
 		throttleInterval: time.Duration(streamCfg.ThrottleSeconds) * time.Second,
 		minGrowth:        streamCfg.MinGrowthChars,
 		chatKey:          strings.TrimSpace(chatID),
-		recordBtn:        c.recordButtonMessage,
+		recordBtn:        c.noteOutboundButtons,
 	}, nil
 }
 

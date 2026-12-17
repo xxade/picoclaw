@@ -58,7 +58,7 @@ func (c *TelegramChannel) TurnLogSend(
 	if c.richEnabled() && !richContentUnsupported(content) {
 		msgID, err := c.sendRichText(ctx, id, threadID, content, "")
 		if err == nil {
-			c.recordButtonMessage(telegramChatKey(id, threadID), msgID, content)
+			c.noteOutboundButtons(telegramChatKey(id, threadID), msgID, content)
 			return strconv.Itoa(msgID), nil
 		}
 		if !richParseFailure(err) {
