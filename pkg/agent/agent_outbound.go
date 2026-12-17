@@ -45,20 +45,7 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 		// delivery such as send_file). If a growing turn-log message is
 		// still open for this chat, publish an empty final so the log is
 		// finalized and its "Working" indicator does not freeze.
-		if al.channelManager != nil &&
-			channel != "" && chatID != "" &&
-			al.channelManager.HasActiveTurnLog(channel, chatID) {
-			msg := bus.OutboundMessage{
-				Context:    bus.NewOutboundContext(channel, chatID, ""),
-				SessionKey: sessionKey,
-				Content:    "",
-			}
-			if sessionKey != "" {
-				msg.ContextUsage = computeContextUsage(al.agentForSession(sessionKey), sessionKey)
-			}
-			markFinalOutbound(&msg)
-			al.bus.PublishOutbound(ctx, msg)
-		}
+		al.finalizeTurnLogIfNeeded(ctx, channel, chatID, sessionKey)
 		return
 	}
 
@@ -83,6 +70,11 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 			)
 			dismissCancel()
 		}
+		// The message tool already delivered the answer to this chat, so the
+		// final text is skipped as a duplicate — but the turn-log message is
+		// still open and would freeze on its "Working" indicator without a
+		// Final segment. Close it with an empty final.
+		al.finalizeTurnLogIfNeeded(ctx, channel, chatID, sessionKey)
 		logger.DebugCF(
 			"agent",
 			"Skipped outbound (message tool already sent to same chat)",
@@ -107,6 +99,28 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 			"chat_id":     chatID,
 			"content_len": len(response),
 		})
+}
+
+// finalizeTurnLogIfNeeded publishes an empty final outbound for the chat's
+// open turn-log message so the log is finalized (hiding its "Working"
+// indicator). No-op when no turn log is active for the chat.
+func (al *AgentLoop) finalizeTurnLogIfNeeded(ctx context.Context, channel, chatID, sessionKey string) {
+	if al.channelManager == nil || channel == "" || chatID == "" {
+		return
+	}
+	if !al.channelManager.HasActiveTurnLog(channel, chatID) {
+		return
+	}
+	msg := bus.OutboundMessage{
+		Context:    bus.NewOutboundContext(channel, chatID, ""),
+		SessionKey: sessionKey,
+		Content:    "",
+	}
+	if sessionKey != "" {
+		msg.ContextUsage = computeContextUsage(al.agentForSession(sessionKey), sessionKey)
+	}
+	markFinalOutbound(&msg)
+	al.bus.PublishOutbound(ctx, msg)
 }
 
 func (al *AgentLoop) targetReasoningChannelID(channelName string) (chatID string) {
