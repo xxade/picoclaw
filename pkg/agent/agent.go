@@ -60,7 +60,11 @@ type AgentLoop struct {
 	steering       *steeringQueue
 	pendingSkills  sync.Map
 	pendingStops   sync.Map
-	mu             sync.RWMutex
+	// replyTimeouts tracks pending "waiting for the user's answer" deadlines
+	// (sessionKey -> *replyTimeoutEntry) registered via the wait_for_reply
+	// tool. In-memory only.
+	replyTimeouts sync.Map
+	mu            sync.RWMutex
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
@@ -328,6 +332,8 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.stopReplyTimeouts()
+
 	mcpManager := al.mcp.takeManager()
 
 	if mcpManager != nil {

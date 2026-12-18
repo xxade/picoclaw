@@ -430,6 +430,8 @@ func setupAndStartServices(
 	}
 	fmt.Println("✓ Cron service started")
 
+	registerWaitTool(agentLoop, cfg)
+
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
 		cfg.WorkspacePath(),
 		cfg.Heartbeat.Interval,
@@ -678,6 +680,8 @@ func restartServices(
 	}
 	fmt.Println("  ✓ Cron service restarted")
 
+	registerWaitTool(al, cfg)
+
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
 		cfg.WorkspacePath(),
 		cfg.Heartbeat.Interval,
@@ -831,6 +835,15 @@ func getFileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// registerWaitTool registers the wait_for_reply tool (reply deadlines for
+// questions) when enabled. The agent loop implements tools.ReplyTimeoutRegistrar
+// itself — it owns the timers that re-wake the agent on expiry.
+func registerWaitTool(agentLoop *agent.AgentLoop, cfg *config.Config) {
+	if cfg.Tools.IsToolEnabled("wait_for_reply") {
+		agentLoop.RegisterTool(tools.NewWaitTool(agentLoop))
+	}
 }
 
 func setupCronTool(
