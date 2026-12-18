@@ -88,7 +88,8 @@ IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool.
 Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
-Use 'command' to execute shell commands directly.`
+Use 'command' to execute shell commands directly. 
+Always provide a short 'label' (2-3 words) naming the task (e.g., 'Заказ еды', 'Проверка диска') — it is shown as the session tag on the job's messages and in the job list.`
 }
 
 // Parameters returns the tool parameters schema
@@ -103,9 +104,9 @@ func (t *CronTool) Parameters() map[string]any {
 				"enum":        []string{"add", "list", "get", "update", "remove", "enable", "disable"},
 				"description": "Action to perform. Use 'get' before editing and 'update' to change existing jobs without losing their payload. Remote channels can only list/get/update jobs for the current channel/chat_id.",
 			},
-			"name": map[string]any{
+			"label": map[string]any{
 				"type":        "string",
-				"description": "Optional job display name for update or add.",
+				"description": "Short display name (2-3 words) for the job, composed by you to summarize the task (e.g., 'Заказ еды', 'Проверка диска'). Shown as the session tag on the job's messages and in the job list. Provide it on 'add'; on 'update' it renames the job.",
 			},
 			"message": map[string]any{
 				"type":        "string",
@@ -234,11 +235,18 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *ToolResult 
 		}
 	}
 
-	// Truncate message for job name (max 30 chars)
-	messagePreview := utils.Truncate(message, 30)
+	// Job display name: prefer the agent-provided short label; fall back to a
+	// truncated message preview when no label is given. The name doubles as the
+	// session tag registered when the job runs (see ExecuteJob).
+	label, _ := args["label"].(string)
+	label = strings.TrimSpace(label)
+	jobName := utils.Truncate(message, 30)
+	if label != "" {
+		jobName = utils.Truncate(label, 30)
+	}
 
 	job, err := t.cronService.AddJob(
-		messagePreview,
+		jobName,
 		schedule,
 		message,
 		channel,
@@ -328,12 +336,12 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *ToolResu
 
 	patches := 0
 
-	name, namePresent, nameErr := optionalNonEmptyString(args, "name")
-	if nameErr != nil {
-		return nameErr
+	label, labelPresent, labelErr := optionalNonEmptyString(args, "label")
+	if labelErr != nil {
+		return labelErr
 	}
-	if namePresent {
-		job.Name = name
+	if labelPresent {
+		job.Name = label
 		patches++
 	}
 

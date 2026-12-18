@@ -414,6 +414,76 @@ func TestCronTool_NonCommandJobAllowedFromRemoteChannel(t *testing.T) {
 	}
 }
 
+// TestCronTool_AddJobUsesLabelAsJobName verifies the agent-provided short label
+// becomes the job's display name (and thus its session tag).
+func TestCronTool_AddJobUsesLabelAsJobName(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{
+		"action":     "add",
+		"message":    "закажи суши и роллы в офисе к обеду",
+		"label":      "Заказ еды",
+		"at_seconds": float64(60),
+	})
+
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+	jobs := tool.cronService.ListJobs(true)
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(jobs))
+	}
+	if jobs[0].Name != "Заказ еды" {
+		t.Fatalf("job.Name = %q, want %q (label must become the job name)", jobs[0].Name, "Заказ еды")
+	}
+}
+
+// TestCronTool_AddJobFallsBackToMessageWithoutLabel verifies that when no label
+// is provided the job name falls back to the message preview.
+func TestCronTool_AddJobFallsBackToMessageWithoutLabel(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{
+		"action":     "add",
+		"message":    "time to stretch",
+		"at_seconds": float64(600),
+	})
+
+	if result.IsError {
+		t.Fatalf("add failed: %s", result.ForLLM)
+	}
+	jobs := tool.cronService.ListJobs(true)
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(jobs))
+	}
+	if jobs[0].Name != "time to stretch" {
+		t.Fatalf("job.Name = %q, want message preview %q", jobs[0].Name, "time to stretch")
+	}
+}
+
+// TestCronTool_UpdateJobRenamesViaLabel verifies the label param renames a job.
+func TestCronTool_UpdateJobRenamesViaLabel(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	job := addTestCronJob(t, tool, "old-name", "telegram", "chat-1", "")
+
+	result := tool.Execute(ctx, map[string]any{
+		"action": "update",
+		"job_id": job.ID,
+		"label":  "Новое имя",
+	})
+	if result.IsError {
+		t.Fatalf("update failed: %s", result.ForLLM)
+	}
+	updated, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job not found after update")
+	}
+	if updated.Name != "Новое имя" {
+		t.Fatalf("job.Name = %q, want %q", updated.Name, "Новое имя")
+	}
+}
+
 func TestCronTool_GetReturnsFullJobPayload(t *testing.T) {
 	tool := newTestCronTool(t)
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
