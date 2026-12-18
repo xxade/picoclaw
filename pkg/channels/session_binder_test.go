@@ -79,6 +79,62 @@ func TestSessionBinderIsolatesChatsAndChannels(t *testing.T) {
 	}
 }
 
+func TestSessionBinderLabelBindLookup(t *testing.T) {
+	b := NewSessionBinder()
+	b.BindLabel("agent:cron-job1-abc", "Заказ еды")
+
+	if got := b.Label("agent:cron-job1-abc"); got != "Заказ еды" {
+		t.Fatalf("Label() = %q, want %q", got, "Заказ еды")
+	}
+	if got := b.Label("agent:cron-other"); got != "" {
+		t.Fatalf("Label(unknown) = %q, want empty", got)
+	}
+}
+
+func TestSessionBinderLabelIgnoresEmptyInputs(t *testing.T) {
+	b := NewSessionBinder()
+	b.BindLabel("", "name")
+	b.BindLabel("agent:x", "")
+	if got := b.Label("agent:x"); got != "" {
+		t.Fatalf("Label() = %q, want empty after empty-input binds", got)
+	}
+}
+
+func TestSessionBinderLabelRebindOverwrites(t *testing.T) {
+	b := NewSessionBinder()
+	b.BindLabel("agent:cron-job1-abc", "first")
+	b.BindLabel("agent:cron-job1-abc", "second")
+
+	if got := b.Label("agent:cron-job1-abc"); got != "second" {
+		t.Fatalf("Label() = %q, want %q", got, "second")
+	}
+}
+
+func TestSessionBinderLabelExpiresAfterTTL(t *testing.T) {
+	b := NewSessionBinder()
+	base := time.Now()
+	b.nowFn = func() time.Time { return base }
+
+	b.BindLabel("agent:cron-job1-abc", "Заказ еды")
+	if got := b.Label("agent:cron-job1-abc"); got != "Заказ еды" {
+		t.Fatalf("Label() = %q, want label within TTL", got)
+	}
+
+	b.nowFn = func() time.Time { return base.Add(sessionBindingTTL + time.Minute) }
+	if got := b.Label("agent:cron-job1-abc"); got != "" {
+		t.Fatalf("Label() = %q, want empty after TTL expiry", got)
+	}
+}
+
+func TestManagerRegisterSessionLabel(t *testing.T) {
+	m := &Manager{sessionBinder: NewSessionBinder()}
+	m.RegisterSessionLabel("agent:cron-job1-abc", "Заказ еды")
+
+	if got := m.sessionBinder.Label("agent:cron-job1-abc"); got != "Заказ еды" {
+		t.Fatalf("Label() = %q, want %q", got, "Заказ еды")
+	}
+}
+
 func TestPublishOutboundSentBindsDeliveredMessages(t *testing.T) {
 	m := &Manager{sessionBinder: NewSessionBinder()}
 	msg := bus.OutboundMessage{

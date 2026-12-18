@@ -816,6 +816,16 @@ func (m *Manager) SessionBinder() *SessionBinder {
 	return m.sessionBinder
 }
 
+// RegisterSessionLabel records the human-readable label for a session (e.g.
+// the cron job name) so channels can render a visible session tag on that
+// session's messages. No-op without a binder.
+func (m *Manager) RegisterSessionLabel(sessionKey, label string) {
+	if m == nil || m.sessionBinder == nil {
+		return
+	}
+	m.sessionBinder.BindLabel(sessionKey, label)
+}
+
 // GetStreamer implements bus.StreamDelegate.
 // It checks if the named channel supports streaming and returns a Streamer.
 func (m *Manager) GetStreamer(ctx context.Context, channelName, chatID, sessionKey string) (bus.Streamer, bool) {

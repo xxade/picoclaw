@@ -53,3 +53,7 @@ func (a *channelManagerAdapter) DismissToolFeedback(
 func (a *channelManagerAdapter) HasActiveTurnLog(channel, chatID string) bool {
 	return a.inner.HasActiveTurnLog(channel, chatID)
 }
+
+func (a *channelManagerAdapter) RegisterSessionLabel(sessionKey, label string) {
+	a.inner.RegisterSessionLabel(sessionKey, label)
+}

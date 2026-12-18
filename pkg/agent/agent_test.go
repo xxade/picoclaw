@@ -62,6 +62,7 @@ func (f *fakeMediaChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaM
 type recordingChannelManager struct {
 	dismissed     []string
 	activeTurnLog bool
+	labels        []string
 }
 
 func (m *recordingChannelManager) HasActiveTurnLog(channel, chatID string) bool {
@@ -94,6 +95,10 @@ func (m *recordingChannelManager) DismissToolFeedback(
 	ctx context.Context, channel, chatID string, outboundCtx *bus.InboundContext,
 ) {
 	m.dismissed = append(m.dismissed, fmt.Sprintf("%s:%s", channel, chatID))
+}
+
+func (m *recordingChannelManager) RegisterSessionLabel(sessionKey, label string) {
+	m.labels = append(m.labels, sessionKey+"="+label)
 }
 
 func newStartedTestChannelManager(

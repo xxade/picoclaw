@@ -33,12 +33,21 @@ const maxTurnLogToolLineRunes = 200
 // renderer is disabled the segments degrade to plain text lines. While no
 // final answer has arrived yet, a "Working" line with a random custom emoji
 // (from the configured working_emoji set/ids) closes the log.
+// Labeled sessions (cron runs) get a monospace session tag «• Name #id» at the
+// very top of the log, so the user can see which session a message belongs to.
 func (c *TelegramChannel) RenderTurnLog(segments []channels.TurnLogSegment) string {
+	tag := c.sessionTagForSegments(segments)
 	working := c.pickWorkingEmoji()
+	var body string
 	if c.richEnabled() {
-		return renderTurnLogRich(segments, workingFooterRich(working))
+		body = renderTurnLogRich(segments, workingFooterRich(working))
+	} else {
+		body = renderTurnLogPlain(segments, workingFooterPlain(working))
 	}
-	return renderTurnLogPlain(segments, workingFooterPlain(working))
+	if tag != "" && body != "" {
+		return tag + "\n\n" + body
+	}
+	return body
 }
 
 // TurnLogSend implements channels.TurnLogCapableChannel: sends a new turn log

@@ -49,6 +49,10 @@ type TurnLogSegment struct {
 	// Final marks the segment that carries the final answer; renderers use it
 	// to hide the Working footer (no decorative prefix is added).
 	Final bool
+	// SessionKey is the session the segment's outbound message belongs to.
+	// Renderers use it (with a session label registry) to prepend a visible
+	// session tag; empty for unlabeled traffic.
+	SessionKey string
 }
 
 // TurnLogRenderer renders log segments into channel-native message content.
@@ -361,17 +365,19 @@ func turnLogSegmentForMessage(msg bus.OutboundMessage) TurnLogSegment {
 		if tool.Name == "" && tool.Arguments == "" {
 			// Unparseable feedback: keep it as a plain paragraph rather than
 			// dropping information.
-			return TurnLogSegment{Kind: TurnLogSegmentText, Text: msg.Content}
+			return TurnLogSegment{Kind: TurnLogSegmentText, Text: msg.Content, SessionKey: msg.SessionKey}
 		}
 		return TurnLogSegment{
-			Kind:  TurnLogSegmentTools,
-			Tools: []TurnLogTool{tool},
+			Kind:       TurnLogSegmentTools,
+			Tools:      []TurnLogTool{tool},
+			SessionKey: msg.SessionKey,
 		}
 	}
 	return TurnLogSegment{
-		Kind:  TurnLogSegmentText,
-		Text:  msg.Content,
-		Final: outboundMessageIsFinal(msg),
+		Kind:       TurnLogSegmentText,
+		Text:       msg.Content,
+		Final:      outboundMessageIsFinal(msg),
+		SessionKey: msg.SessionKey,
 	}
 }
 

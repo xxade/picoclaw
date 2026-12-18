@@ -26,6 +26,8 @@ type stubJobExecutor struct {
 	publishedChan   string
 	publishedChatID string
 	publishedKey    string
+	labelKey        string
+	label           string
 }
 
 func (s *stubJobExecutor) ProcessDirectWithChannel(
@@ -50,6 +52,11 @@ func (s *stubJobExecutor) PublishResponseIfNeeded(
 	s.publishedChan = channel
 	s.publishedChatID = chatID
 	s.publishedKey = sessionKey
+}
+
+func (s *stubJobExecutor) RegisterSessionLabel(sessionKey, label string) {
+	s.labelKey = sessionKey
+	s.label = label
 }
 
 func newTestCronToolWithExecutorAndConfig(t *testing.T, executor JobExecutor, cfg *config.Config) *CronTool {
@@ -1196,6 +1203,45 @@ func TestCronTool_ExecuteJobPublishesAgentResponse(t *testing.T) {
 	}
 	if executor.publishedChan != "telegram" || executor.publishedChatID != "chat-1" {
 		t.Fatalf("published target = %s/%s, want telegram/chat-1", executor.publishedChan, executor.publishedChatID)
+	}
+}
+
+func TestCronTool_ExecuteJobRegistersJobNameAsSessionLabel(t *testing.T) {
+	executor := &stubJobExecutor{response: "generated reply"}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	job := &cron.CronJob{ID: "job-1", Name: "Заказ еды"}
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Message = "send me a poem"
+
+	if got := tool.ExecuteJob(context.Background(), job); got != "ok" {
+		t.Fatalf("ExecuteJob() = %q, want ok", got)
+	}
+
+	if executor.label != "Заказ еды" {
+		t.Fatalf("registered label = %q, want %q", executor.label, "Заказ еды")
+	}
+	if executor.labelKey != executor.lastKey {
+		t.Fatalf("label sessionKey = %q, want the run's session key %q", executor.labelKey, executor.lastKey)
+	}
+}
+
+func TestCronTool_ExecuteJobSkipsLabelForEmptyJobName(t *testing.T) {
+	executor := &stubJobExecutor{response: "generated reply"}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	job := &cron.CronJob{ID: "job-noname"}
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Message = "say something"
+
+	if got := tool.ExecuteJob(context.Background(), job); got != "ok" {
+		t.Fatalf("ExecuteJob() = %q, want ok", got)
+	}
+
+	if executor.label != "" {
+		t.Fatalf("registered label = %q, want empty for unnamed job", executor.label)
 	}
 }
 

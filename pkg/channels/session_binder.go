@@ -17,26 +17,57 @@ type sessionBinding struct {
 	sentAt     time.Time
 }
 
-// SessionBinder maps delivered outbound message IDs to the sessions that
-// produced them, so inbound follow-ups (text replies and button presses) can
-// route back into the originating session instead of the chat's default one.
-// Bindings expire after sessionBindingTTL; lookups of unknown or expired
-// messages return "".
+// sessionLabel records the human-readable label of a session (e.g. a cron job
+// name) and when it was registered.
+type sessionLabel struct {
+	label string
+	at    time.Time
+}
+
+// SessionBinder holds session metadata used to route and label side-session
+// traffic:
 //
-// The binder is shared between the Manager (which binds on delivery) and
-// channels (which resolve inbound follow-ups via SessionResolver). It is
-// channel-agnostic: only channels that implement SessionResolver consume it.
+//   - message bindings: delivered outbound message IDs → session keys, so
+//     inbound follow-ups (text replies and button presses) route back into
+//     the originating session instead of the chat's default one;
+//   - session labels: session keys → human-readable names (cron job names),
+//     so channels can render a visible session tag on that session's
+//     messages.
+//
+// Both expire after sessionBindingTTL; lookups of unknown or expired entries
+// return "". The binder is shared between the Manager (which binds on
+// delivery and receives labels from the agent) and channels (which resolve
+// follow-ups via SessionResolver and render tags). It is channel-agnostic:
+// only channels implementing SessionResolver consume the bindings.
 type SessionBinder struct {
-	mu    sync.Mutex
-	bind  map[string]sessionBinding
-	nowFn func() time.Time
+	mu     sync.Mutex
+	bind   map[string]sessionBinding
+	labels map[string]sessionLabel
+	nowFn  func() time.Time
 }
 
 // NewSessionBinder creates an empty binder.
 func NewSessionBinder() *SessionBinder {
 	return &SessionBinder{
-		bind:  make(map[string]sessionBinding),
-		nowFn: time.Now,
+		bind:   make(map[string]sessionBinding),
+		labels: make(map[string]sessionLabel),
+		nowFn:  time.Now,
+	}
+}
+
+// sweepLocked drops expired entries from both maps. Callers must hold b.mu.
+// The maps stay small (entries only live within the TTL window), so a full
+// scan is cheap.
+func (b *SessionBinder) sweepLocked(now time.Time) {
+	for k, v := range b.bind {
+		if now.Sub(v.sentAt) > sessionBindingTTL {
+			delete(b.bind, k)
+		}
+	}
+	for k, v := range b.labels {
+		if now.Sub(v.at) > sessionBindingTTL {
+			delete(b.labels, k)
+		}
 	}
 }
 
@@ -66,15 +97,51 @@ func (b *SessionBinder) Bind(channel, chatID, messageID, sessionKey string) {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Opportunistic sweep: expired entries are dropped while the lock is
-	// held. The map stays small (one entry per delivered message within the
-	// TTL window), so a full scan per bind is cheap.
-	for k, v := range b.bind {
-		if now.Sub(v.sentAt) > sessionBindingTTL {
-			delete(b.bind, k)
-		}
-	}
+	b.sweepLocked(now)
 	b.bind[key] = sessionBinding{sessionKey: sessionKey, sentAt: now}
+}
+
+// BindLabel records the human-readable label for a session (e.g. the cron job
+// name). Empty inputs are ignored; re-binding overwrites. Labels drive the
+// visible session tag channels render on that session's messages.
+func (b *SessionBinder) BindLabel(sessionKey, label string) {
+	if b == nil {
+		return
+	}
+	sessionKey = strings.TrimSpace(sessionKey)
+	label = strings.TrimSpace(label)
+	if sessionKey == "" || label == "" {
+		return
+	}
+
+	now := b.nowFn()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked(now)
+	b.labels[sessionKey] = sessionLabel{label: label, at: now}
+}
+
+// Label returns the label registered for the session, or "" when unknown or
+// expired.
+func (b *SessionBinder) Label(sessionKey string) string {
+	if b == nil {
+		return ""
+	}
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.labels[sessionKey]
+	if !ok {
+		return ""
+	}
+	if b.nowFn().Sub(v.at) > sessionBindingTTL {
+		delete(b.labels, sessionKey)
+		return ""
+	}
+	return v.label
 }
 
 // Lookup returns the session key bound to the message, or "" when the message

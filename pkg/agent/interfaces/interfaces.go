@@ -60,4 +60,9 @@ type ChannelManager interface {
 	// a turn ends without a publishable final (e.g., handled tool delivery),
 	// so the "Working" indicator does not freeze.
 	HasActiveTurnLog(channel, chatID string) bool
+
+	// RegisterSessionLabel records the human-readable label for a session
+	// (e.g. a cron job name) so channels can render a visible session tag on
+	// that session's messages.
+	RegisterSessionLabel(sessionKey, label string)
 }

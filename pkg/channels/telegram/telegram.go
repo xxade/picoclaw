@@ -461,7 +461,15 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	// check if HTML expansion pushes it beyond Telegram's 4096-char API limit.
 	replyToID := msg.ReplyToMessageID
 	var messageIDs []string
-	queue := []string{msg.Content}
+	content := msg.Content
+	if !isToolFeedback {
+		// Labeled sessions (cron runs) get a monospace session tag at the top
+		// of the message so the user can see which session it belongs to.
+		if tag := c.sessionTag(msg.SessionKey); tag != "" {
+			content = tag + "\n\n" + content
+		}
+	}
+	queue := []string{content}
 	if isToolFeedback {
 		queue = []string{channels.InitialAnimatedToolFeedbackContent(toolFeedbackContent)}
 	}

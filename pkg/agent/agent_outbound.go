@@ -16,6 +16,16 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
+// RegisterSessionLabel records the session's human-readable label (e.g. a cron
+// job name) so channels can render a visible session tag on that session's
+// messages. No-op without a channel manager.
+func (al *AgentLoop) RegisterSessionLabel(sessionKey, label string) {
+	if al.channelManager == nil {
+		return
+	}
+	al.channelManager.RegisterSessionLabel(sessionKey, label)
+}
+
 func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey string, err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false

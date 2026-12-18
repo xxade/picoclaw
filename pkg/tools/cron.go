@@ -22,6 +22,9 @@ type JobExecutor interface {
 	// PublishResponseIfNeeded sends response to the outbound bus only when the
 	// agent did not already deliver content through the message tool in this round.
 	PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string)
+	// RegisterSessionLabel records the job's human-readable label for the run's
+	// session so channels can render a visible session tag on its messages.
+	RegisterSessionLabel(sessionKey, label string)
 }
 
 // CronTool provides scheduling capabilities for the agent
@@ -642,6 +645,12 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
 	}
 
 	sessionKey := fmt.Sprintf("agent:cron-%s-%s", job.ID, uuid.New().String())
+
+	// Tag the run's session with the job name so delivered messages carry a
+	// visible session tag (and replies can be told apart from the main dialog).
+	if name := strings.TrimSpace(job.Name); name != "" {
+		t.executor.RegisterSessionLabel(sessionKey, name)
+	}
 
 	// Call agent with the job message
 	response, err := t.executor.ProcessDirectWithChannel(
