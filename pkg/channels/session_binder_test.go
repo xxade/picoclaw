@@ -2,6 +2,8 @@ package channels
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -123,6 +125,96 @@ func TestSessionBinderLabelExpiresAfterTTL(t *testing.T) {
 	b.nowFn = func() time.Time { return base.Add(sessionBindingTTL + time.Minute) }
 	if got := b.Label("agent:cron-job1-abc"); got != "" {
 		t.Fatalf("Label() = %q, want empty after TTL expiry", got)
+	}
+}
+
+func TestSessionBinderShortIDAssignAndLookup(t *testing.T) {
+	b := NewSessionBinder()
+	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
+	b.BindLabel(key, "Заказ еды")
+
+	shortID := b.SessionShortID(key)
+	if shortID == "" {
+		t.Fatal("SessionShortID() = empty, want a short id")
+	}
+	if len(shortID) != shortIDHexLen {
+		t.Fatalf("SessionShortID() length = %d, want %d (%q)", len(shortID), shortIDHexLen, shortID)
+	}
+	// Round-trip: the short id resolves back to the full session key.
+	if got := b.LookupSessionID(shortID); got != key {
+		t.Fatalf("LookupSessionID(%q) = %q, want %q", shortID, got, key)
+	}
+	if got := b.LookupSessionID("deadbeef"); got != "" {
+		t.Fatalf("LookupSessionID(unknown) = %q, want empty", got)
+	}
+	// Unknown session has no short id.
+	if got := b.SessionShortID("agent:cron-unknown"); got != "" {
+		t.Fatalf("SessionShortID(unknown) = %q, want empty", got)
+	}
+}
+
+func TestSessionBinderShortIDStableOnRebind(t *testing.T) {
+	b := NewSessionBinder()
+	key := "agent:cron-job1-abc"
+	b.BindLabel(key, "first")
+	first := b.SessionShortID(key)
+
+	b.BindLabel(key, "second")
+	second := b.SessionShortID(key)
+	if first != second {
+		t.Fatalf("short id changed on rebind: %q -> %q", first, second)
+	}
+	if got := b.Label(key); got != "second" {
+		t.Fatalf("Label() = %q, want %q", got, "second")
+	}
+}
+
+func TestSessionBinderShortIDCollisionExtendsLength(t *testing.T) {
+	b := NewSessionBinder()
+	base := time.Now()
+	b.nowFn = func() time.Time { return base }
+
+	key := "agent:cron-collision-test"
+	// Pre-occupy the key's natural 8-hex prefix with a DIFFERENT session to
+	// force a collision, then bind the real key and expect a longer id.
+	sum := sha256.Sum256([]byte(key))
+	natural := hex.EncodeToString(sum[:])[:shortIDHexLen]
+	b.idIndex[natural] = sessionIDEntry{sessionKey: "agent:cron-decoy", at: base}
+
+	b.BindLabel(key, "Заказ еды")
+
+	shortID := b.SessionShortID(key)
+	if shortID == natural {
+		t.Fatalf("short id collided with decoy (%q) instead of extending", shortID)
+	}
+	if len(shortID) <= shortIDHexLen {
+		t.Fatalf("short id length = %d, want > %d (%q)", len(shortID), shortIDHexLen, shortID)
+	}
+	// The real key resolves to its (extended) id, and the decoy keeps the
+	// original 8-char slot.
+	if got := b.LookupSessionID(shortID); got != key {
+		t.Fatalf("LookupSessionID(%q) = %q, want %q", shortID, got, key)
+	}
+	if got := b.LookupSessionID(natural); got != "agent:cron-decoy" {
+		t.Fatalf("LookupSessionID(%q) = %q, want decoy", natural, got)
+	}
+}
+
+func TestSessionBinderShortIDExpiresAfterTTL(t *testing.T) {
+	b := NewSessionBinder()
+	base := time.Now()
+	b.nowFn = func() time.Time { return base }
+
+	key := "agent:cron-job1-abc"
+	b.BindLabel(key, "Заказ еды")
+	shortID := b.SessionShortID(key)
+
+	b.nowFn = func() time.Time { return base.Add(sessionBindingTTL + time.Minute) }
+	if got := b.SessionShortID(key); got != "" {
+		t.Fatalf("SessionShortID() = %q, want empty after TTL expiry", got)
+	}
+	if got := b.LookupSessionID(shortID); got != "" {
+		t.Fatalf("LookupSessionID() = %q, want empty after TTL expiry", got)
 	}
 }
 

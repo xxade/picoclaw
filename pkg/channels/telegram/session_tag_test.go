@@ -17,13 +17,13 @@ import (
 )
 
 func TestSessionTagTextFormat(t *testing.T) {
-	// The tag carries the session key verbatim — no shortening, no collisions.
-	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
-	tag := sessionTagText("Заказ еды", key)
-	assert.Equal(t, "• Заказ еды #"+key, tag)
+	// The tag carries a short ID, keeping it compact while still routing back
+	// unambiguously to the session.
+	tag := sessionTagText("Заказ еды", "a1b2c3d4")
+	assert.Equal(t, "• Заказ еды #a1b2c3d4", tag)
 }
 
-func TestParseSessionTagPrefix(t *testing.T) {
+func TestSessionTagUsesShortID(t *testing.T) {
 	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
 	binder := channels.NewSessionBinder()
 	binder.BindLabel(key, "Заказ еды")
@@ -31,13 +31,63 @@ func TestParseSessionTagPrefix(t *testing.T) {
 	ch := newTestChannel(t, permissiveCaller())
 	ch.SetSessionBinder(binder)
 
+	tag := ch.sessionTag(key)
+	shortID := binder.SessionShortID(key)
+	require.NotEmpty(t, shortID)
+	// The tag must show the short ID, not the long full key.
+	assert.Equal(t, "• Заказ еды #"+shortID, tag)
+	assert.NotContains(t, tag, key, "tag must not embed the full session key")
+	// Short ID is lowercase hex of the configured length.
+	assert.Regexp(t, `^[0-9a-f]{8,}$`, shortID)
+}
+
+func TestParseSessionTagPrefix(t *testing.T) {
+	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(key, "Заказ еды")
+	shortID := binder.SessionShortID(key)
+	require.NotEmpty(t, shortID)
+
+	ch := newTestChannel(t, permissiveCaller())
+	ch.SetSessionBinder(binder)
+
 	tests := []struct {
-		name        string
-		content     string
-		wantKey     string
+		name         string
+		content      string
+		wantKey      string
 		wantStripped string
-		wantMatched bool
+		wantMatched  bool
 	}{
+		// Short-ID form (what new messages render).
+		{
+			name:         "short id tag line plus newline",
+			content:      "• Заказ еды #" + shortID + "\nсуши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "short id tag line same-line text",
+			content:      "• Заказ еды #" + shortID + " суши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "bare short id",
+			content:      "#" + shortID + " суши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "short id tag only",
+			content:      "• Заказ еды #" + shortID,
+			wantKey:      key,
+			wantStripped: "",
+			wantMatched:  true,
+		},
+		// Full-key form (backward compat with older messages).
 		{
 			name:         "full tag line plus newline",
 			content:      "• Заказ еды #" + key + "\nсуши",
@@ -46,26 +96,13 @@ func TestParseSessionTagPrefix(t *testing.T) {
 			wantMatched:  true,
 		},
 		{
-			name:         "full tag line same-line text",
-			content:      "• Заказ еды #" + key + " суши",
-			wantKey:      key,
-			wantStripped: "суши",
-			wantMatched:  true,
-		},
-		{
-			name:         "bare key",
+			name:         "bare full key",
 			content:      "#" + key + " суши",
 			wantKey:      key,
 			wantStripped: "суши",
 			wantMatched:  true,
 		},
-		{
-			name:         "tag only, no text",
-			content:      "• Заказ еды #" + key,
-			wantKey:      key,
-			wantStripped: "",
-			wantMatched:  true,
-		},
+		// Non-matches.
 		{
 			name:         "plain text untouched",
 			content:      "обычное сообщение",
@@ -73,25 +110,32 @@ func TestParseSessionTagPrefix(t *testing.T) {
 			wantMatched:  false,
 		},
 		{
-			name:         "hashtag that is not a session key",
+			name:         "hashtag that is not a session id",
 			content:      "#help",
 			wantStripped: "#help",
 			wantMatched:  false,
 		},
 		{
-			name:         "old short-number format not matched",
+			name:         "short number too short to be an id",
 			content:      "• Заказ #363",
 			wantStripped: "• Заказ #363",
 			wantMatched:  false,
 		},
 		{
-			name:         "key mid-line is not a prefix",
-			content:      "текст #" + key,
-			wantStripped: "текст #" + key,
+			name:         "id mid-line is not a prefix",
+			content:      "текст #" + shortID,
+			wantStripped: "текст #" + shortID,
 			wantMatched:  false,
 		},
+		// Matched but unknown → not routable (caller drops).
 		{
-			name:         "unknown key matched but not routable",
+			name:         "unknown short id matched but not routable",
+			content:      "• Другое #deadbeef привет",
+			wantStripped: "• Другое #deadbeef привет",
+			wantMatched:  true,
+		},
+		{
+			name:         "unknown full key matched but not routable",
 			content:      "• Другое #agent:cron-unknown-123 привет",
 			wantStripped: "• Другое #agent:cron-unknown-123 привет",
 			wantMatched:  true,
@@ -219,9 +263,11 @@ func TestHandleMessage_SessionTagPrefixRoutesToSession(t *testing.T) {
 	binder := channels.NewSessionBinder()
 	binder.BindLabel(key, "Заказ еды")
 	ch.SetSessionBinder(binder)
+	shortID := binder.SessionShortID(key)
 
+	// Route via the rendered short-ID tag form.
 	msg := &telego.Message{
-		Text:      "• Заказ еды #" + key + "\nсуши",
+		Text:      "• Заказ еды #" + shortID + "\nсуши",
 		MessageID: 10,
 		Chat:      telego.Chat{ID: 12345, Type: "private"},
 		From:      &telego.User{ID: 789, FirstName: "User"},
@@ -238,6 +284,33 @@ func TestHandleMessage_SessionTagPrefixRoutesToSession(t *testing.T) {
 	}
 }
 
+func TestHandleMessage_FullKeyTagPrefixStillRoutes(t *testing.T) {
+	key := "agent:cron-job1-abc"
+	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
+
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(key, "Заказ еды")
+	ch.SetSessionBinder(binder)
+
+	// Backward compat: a pasted full-key tag still routes verbatim.
+	msg := &telego.Message{
+		Text:      "• Заказ еды #" + key + "\nсуши",
+		MessageID: 10,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+		From:      &telego.User{ID: 789, FirstName: "User"},
+	}
+	err := ch.handleMessage(context.Background(), msg)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, key, inbound.SessionKey)
+		assert.Equal(t, "суши", inbound.Content)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound message")
+	}
+}
+
 func TestHandleMessage_UnknownSessionTagIgnored(t *testing.T) {
 	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
 
@@ -245,8 +318,9 @@ func TestHandleMessage_UnknownSessionTagIgnored(t *testing.T) {
 	binder.BindLabel("agent:cron-known-abc", "Известная задача")
 	ch.SetSessionBinder(binder)
 
+	// Unknown short id → dropped.
 	msg := &telego.Message{
-		Text:      "• Другое #agent:cron-unknown-123 привет",
+		Text:      "• Другое #deadbeef привет",
 		MessageID: 11,
 		Chat:      telego.Chat{ID: 12345, Type: "private"},
 		From:      &telego.User{ID: 789, FirstName: "User"},
@@ -268,10 +342,11 @@ func TestHandleMessage_TagOnlyMessageIgnored(t *testing.T) {
 	binder := channels.NewSessionBinder()
 	binder.BindLabel(key, "Заказ еды")
 	ch.SetSessionBinder(binder)
+	shortID := binder.SessionShortID(key)
 
 	// Known tag but no text and no media: nothing to route.
 	msg := &telego.Message{
-		Text:      "• Заказ еды #" + key,
+		Text:      "• Заказ еды #" + shortID,
 		MessageID: 12,
 		Chat:      telego.Chat{ID: 12345, Type: "private"},
 		From:      &telego.User{ID: 789, FirstName: "User"},
@@ -298,9 +373,10 @@ func TestHandleMessage_SessionTagPrefixBeatsReplyRouting(t *testing.T) {
 	ch.SetSessionBinder(binder)
 	// Owner enables the reply-based resolver hook (as the manager wiring does).
 	ch.SetOwner(ch)
+	prefixID := binder.SessionShortID(prefixKey)
 
 	msg := &telego.Message{
-		Text:      "#" + prefixKey + " привет",
+		Text:      "#" + prefixID + " привет",
 		MessageID: 13,
 		Chat:      telego.Chat{ID: 12345, Type: "private"},
 		From:      &telego.User{ID: 789, FirstName: "User"},
