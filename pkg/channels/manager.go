@@ -103,10 +103,17 @@ type Manager struct {
 	streamAuxiliaryTombstones sync.Map          // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
 	turnLogs                  sync.Map          // "channel:chatID" → *turnLog (growing per-turn log message)
 	channelHashes             map[string]string // channel name → config hash
+	sessionBinder             *SessionBinder    // delivered messageID → session key (reply/press routing)
 }
 
 type mediaStoreSetter interface {
 	SetMediaStore(s media.MediaStore)
+}
+
+// sessionBinderSetter is implemented by channels that route inbound replies
+// and button presses back into originating sessions via the SessionBinder.
+type sessionBinderSetter interface {
+	SetSessionBinder(b *SessionBinder)
 }
 
 // ManagerOption configures a channel Manager.
@@ -766,6 +773,7 @@ func NewManager(
 		config:        cfg,
 		mediaStore:    store,
 		channelHashes: make(map[string]string),
+		sessionBinder: NewSessionBinder(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -800,6 +808,12 @@ func (m *Manager) SetMediaStore(store media.MediaStore) {
 			setter.SetMediaStore(store)
 		}
 	}
+}
+
+// SessionBinder returns the manager's session binder, which channels use to
+// resolve inbound replies and button presses back to originating sessions.
+func (m *Manager) SessionBinder() *SessionBinder {
+	return m.sessionBinder
 }
 
 // GetStreamer implements bus.StreamDelegate.
@@ -1217,6 +1231,11 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		// Inject owner reference so BaseChannel.HandleMessage can auto-trigger typing/reaction
 		if setter, ok := ch.(interface{ SetOwner(ch Channel) }); ok {
 			setter.SetOwner(ch)
+		}
+		// Inject SessionBinder if channel supports it (telegram uses it to
+		// route replies and button presses back into originating sessions)
+		if setter, ok := ch.(sessionBinderSetter); ok {
+			setter.SetSessionBinder(m.sessionBinder)
 		}
 		m.channels[channelName] = ch
 		m.publishChannelEvent(

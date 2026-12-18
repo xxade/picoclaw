@@ -79,3 +79,14 @@ type PlaceholderRecorder interface {
 type CommandRegistrarCapable interface {
 	RegisterCommands(ctx context.Context, defs []commands.Definition) error
 }
+
+// SessionResolver is implemented by channels that map inbound follow-ups
+// (replies, button presses) back to the session that produced the referenced
+// message. BaseChannel consults it before publishing so the agent continues
+// the originating session instead of the chat's default one. Returning ""
+// keeps the default scope-based routing.
+type SessionResolver interface {
+	// ResolveInboundSession returns the session key for the inbound message,
+	// or "" to keep default routing.
+	ResolveInboundSession(ctx context.Context, inboundCtx bus.InboundContext) string
+}

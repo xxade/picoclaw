@@ -73,6 +73,11 @@ type TelegramChannel struct {
 	// ("chatID" or "chatID/threadID") so stale button presses can be rejected.
 	buttonMessages sync.Map
 
+	// sessionBinder maps delivered message IDs to sessions so replies and
+	// button presses route back into the originating session. Injected by the
+	// manager; nil disables reply routing (default scope routing applies).
+	sessionBinder *channels.SessionBinder
+
 	registerFunc      func(context.Context, []commands.Definition) error
 	commandRegDelayFn func(int) time.Duration
 	commandRegCancel  context.CancelFunc
@@ -236,6 +241,25 @@ func (c *TelegramChannel) isButtonPressFresh(chatKey string, messageID int) bool
 		return false
 	}
 	return rec.messageID == messageID && time.Since(rec.sentAt) <= buttonPressTTL
+}
+
+// SetSessionBinder injects the manager's session binder. Called during channel
+// initialization; a nil binder leaves reply routing disabled.
+func (c *TelegramChannel) SetSessionBinder(b *channels.SessionBinder) {
+	c.sessionBinder = b
+}
+
+// ResolveInboundSession implements channels.SessionResolver. A reply to a
+// delivered message continues the session that message was produced in — this
+// is how replies to cron messages reach the cron session. Button presses set
+// ReplyToMessageID to their source message, so presses route into the session
+// too. Messages without a resolvable reply return "" and keep default
+// scope-based routing (main dialog).
+func (c *TelegramChannel) ResolveInboundSession(_ context.Context, inboundCtx bus.InboundContext) string {
+	if c.sessionBinder == nil || strings.TrimSpace(inboundCtx.ReplyToMessageID) == "" {
+		return ""
+	}
+	return c.sessionBinder.Lookup(c.Name(), inboundCtx.ChatID, inboundCtx.ReplyToMessageID)
 }
 
 type telegramMediaGroup struct {
@@ -1291,6 +1315,12 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 	}
 	if threadID != 0 {
 		inboundCtx.TopicID = strconv.Itoa(threadID)
+	}
+	if messageID > 0 {
+		// Treat the press as a reply to the button's source message so it
+		// routes into the session that message belongs to (cron and other
+		// side sessions), exactly like a text reply.
+		inboundCtx.ReplyToMessageID = strconv.Itoa(messageID)
 	}
 
 	logger.DebugCF("telegram", "Button press received", map[string]any{

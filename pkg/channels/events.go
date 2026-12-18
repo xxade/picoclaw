@@ -1,6 +1,8 @@
 package channels
 
 import (
+	"strings"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 )
@@ -78,6 +80,7 @@ func (m *Manager) publishOutboundSent(
 	msg bus.OutboundMessage,
 	messageIDs []string,
 ) {
+	m.bindSessionMessages(channelName, msg, messageIDs)
 	m.publishChannelEvent(
 		runtimeevents.KindChannelMessageOutboundSent,
 		channelName,
@@ -89,6 +92,35 @@ func (m *Manager) publishOutboundSent(
 			ReplyToMessageID: msg.ReplyToMessageID,
 		},
 	)
+}
+
+// bindSessionMessages records delivered message IDs against the message's
+// session key so inbound follow-ups can route back into the originating
+// session (see SessionResolver). This is the single chokepoint both the
+// regular Send path and the turn-log path pass through, so every delivered
+// message with a session key becomes replyable. Messages without a session
+// key are not bound; only channels that resolve replies consume bindings.
+//
+// Note: stream-finalized messages bypass this path (streaming bypasses the
+// worker queue entirely). That is acceptable while streaming is disabled on
+// channels that use reply routing — turn-log being enabled disables
+// streaming by design (see Manager.GetStreamer).
+func (m *Manager) bindSessionMessages(
+	channelName string,
+	msg bus.OutboundMessage,
+	messageIDs []string,
+) {
+	if m == nil || m.sessionBinder == nil {
+		return
+	}
+	sessionKey := strings.TrimSpace(msg.SessionKey)
+	if sessionKey == "" {
+		return
+	}
+	chatID := outboundMessageChatID(msg)
+	for _, id := range messageIDs {
+		m.sessionBinder.Bind(channelName, chatID, id, sessionKey)
+	}
 }
 
 func (m *Manager) publishOutboundQueued(

@@ -369,6 +369,18 @@ func (c *BaseChannel) HandleMessageWithContext(
 	}
 	msg = bus.NormalizeInboundMessage(msg)
 
+	// Session resolution: channels implementing SessionResolver (telegram) map
+	// replies and button presses back to the session that produced the
+	// referenced message, so the agent continues that session. Messages
+	// without a resolvable reply keep default scope-based routing.
+	if c.owner != nil {
+		if resolver, ok := c.owner.(SessionResolver); ok {
+			if sessionKey := resolver.ResolveInboundSession(ctx, inboundCtx); sessionKey != "" {
+				msg.SessionKey = sessionKey
+			}
+		}
+	}
+
 	// Auto-trigger typing indicator, message reaction, and placeholder before publishing.
 	// Each capability is independent — all three may fire for the same message.
 	// Note: even when streaming is available, we still show typing + placeholder on inbound.
