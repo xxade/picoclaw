@@ -897,3 +897,22 @@ func TestCloseIdempotent(t *testing.T) {
 		t.Fatalf("expected ErrBusClosed after multiple closes, got %v", err)
 	}
 }
+
+func TestNormalizeInboundMessageSessionKeyMirror(t *testing.T) {
+	// A channel-resolved session key in the context mirrors onto the message.
+	msg := NormalizeInboundMessage(InboundMessage{
+		Context: InboundContext{SessionKey: "agent:cron-job1-abc"},
+	})
+	if msg.SessionKey != "agent:cron-job1-abc" {
+		t.Fatalf("SessionKey = %q, want context key mirrored", msg.SessionKey)
+	}
+
+	// A message-level key is preserved when the context has none.
+	msg = NormalizeInboundMessage(InboundMessage{
+		Context:    InboundContext{Channel: "test"},
+		SessionKey: "sk_v1_abc",
+	})
+	if msg.SessionKey != "sk_v1_abc" {
+		t.Fatalf("SessionKey = %q, want message key preserved", msg.SessionKey)
+	}
+}

@@ -27,6 +27,11 @@ func NormalizeInboundMessage(msg InboundMessage) InboundMessage {
 	if msg.Context.MessageID == "" {
 		msg.Context.MessageID = msg.MessageID
 	}
+	// A channel-resolved session key (e.g. a pasted «#363» tag prefix) is the
+	// source; the message-level mirror wins only when the context has none.
+	if msg.SessionKey == "" && msg.Context.SessionKey != "" {
+		msg.SessionKey = msg.Context.SessionKey
+	}
 	return msg
 }
 

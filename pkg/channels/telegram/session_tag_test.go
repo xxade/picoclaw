@@ -3,10 +3,11 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mymmrac/telego"
 	ta "github.com/mymmrac/telego/telegoapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,16 +17,102 @@ import (
 )
 
 func TestSessionTagTextFormat(t *testing.T) {
-	tag := sessionTagText("Заказ еды", "agent:cron-job1-abc")
-	assert.True(t, strings.HasPrefix(tag, "• Заказ еды #"), "tag format: %q", tag)
+	// The tag carries the session key verbatim — no shortening, no collisions.
+	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
+	tag := sessionTagText("Заказ еды", key)
+	assert.Equal(t, "• Заказ еды #"+key, tag)
+}
 
-	// The numeric id is a stable hash: the same session always shows the
-	// same number.
-	assert.Equal(t, tag, sessionTagText("Заказ еды", "agent:cron-job1-abc"))
+func TestParseSessionTagPrefix(t *testing.T) {
+	key := "agent:cron-753ddbf314ac4c89-98757eca-4327-4354-bd2e-6c2a0bd46a66"
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(key, "Заказ еды")
 
-	id := strings.TrimPrefix(tag, "• Заказ еды #")
-	_, err := strconv.Atoi(id)
-	assert.NoError(t, err, "tag id must be numeric: %q", tag)
+	ch := newTestChannel(t, permissiveCaller())
+	ch.SetSessionBinder(binder)
+
+	tests := []struct {
+		name        string
+		content     string
+		wantKey     string
+		wantStripped string
+		wantMatched bool
+	}{
+		{
+			name:         "full tag line plus newline",
+			content:      "• Заказ еды #" + key + "\nсуши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "full tag line same-line text",
+			content:      "• Заказ еды #" + key + " суши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "bare key",
+			content:      "#" + key + " суши",
+			wantKey:      key,
+			wantStripped: "суши",
+			wantMatched:  true,
+		},
+		{
+			name:         "tag only, no text",
+			content:      "• Заказ еды #" + key,
+			wantKey:      key,
+			wantStripped: "",
+			wantMatched:  true,
+		},
+		{
+			name:         "plain text untouched",
+			content:      "обычное сообщение",
+			wantStripped: "обычное сообщение",
+			wantMatched:  false,
+		},
+		{
+			name:         "hashtag that is not a session key",
+			content:      "#help",
+			wantStripped: "#help",
+			wantMatched:  false,
+		},
+		{
+			name:         "old short-number format not matched",
+			content:      "• Заказ #363",
+			wantStripped: "• Заказ #363",
+			wantMatched:  false,
+		},
+		{
+			name:         "key mid-line is not a prefix",
+			content:      "текст #" + key,
+			wantStripped: "текст #" + key,
+			wantMatched:  false,
+		},
+		{
+			name:         "unknown key matched but not routable",
+			content:      "• Другое #agent:cron-unknown-123 привет",
+			wantStripped: "• Другое #agent:cron-unknown-123 привет",
+			wantMatched:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotKey, gotStripped, gotMatched := ch.parseSessionTagPrefix(tt.content)
+			assert.Equal(t, tt.wantMatched, gotMatched)
+			assert.Equal(t, tt.wantKey, gotKey)
+			assert.Equal(t, tt.wantStripped, gotStripped)
+		})
+	}
+}
+
+func TestParseSessionTagPrefixNoBinder(t *testing.T) {
+	ch := newTestChannel(t, permissiveCaller())
+	gotKey, gotStripped, gotMatched := ch.parseSessionTagPrefix("• Заказ #agent:cron-x привет")
+	assert.False(t, gotMatched, "no binder means tag handling is disabled")
+	assert.Equal(t, "• Заказ #agent:cron-x привет", gotStripped)
+	assert.Equal(t, "", gotKey)
 }
 
 func TestRenderTurnLogLabeledSessionTagRich(t *testing.T) {
@@ -123,4 +210,114 @@ func TestSendPrependsSessionTag(t *testing.T) {
 	assert.True(t, strings.HasPrefix(sentText, "• Заказ еды #"),
 		"sent text must start with the session tag: %q", sentText)
 	assert.Contains(t, sentText, "Что заказать?")
+}
+
+func TestHandleMessage_SessionTagPrefixRoutesToSession(t *testing.T) {
+	key := "agent:cron-job1-abc"
+	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
+
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(key, "Заказ еды")
+	ch.SetSessionBinder(binder)
+
+	msg := &telego.Message{
+		Text:      "• Заказ еды #" + key + "\nсуши",
+		MessageID: 10,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+		From:      &telego.User{ID: 789, FirstName: "User"},
+	}
+	err := ch.handleMessage(context.Background(), msg)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, key, inbound.SessionKey, "tag prefix must route into the session")
+		assert.Equal(t, "суши", inbound.Content, "the tag itself must be stripped from the content")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound message")
+	}
+}
+
+func TestHandleMessage_UnknownSessionTagIgnored(t *testing.T) {
+	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
+
+	binder := channels.NewSessionBinder()
+	binder.BindLabel("agent:cron-known-abc", "Известная задача")
+	ch.SetSessionBinder(binder)
+
+	msg := &telego.Message{
+		Text:      "• Другое #agent:cron-unknown-123 привет",
+		MessageID: 11,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+		From:      &telego.User{ID: 789, FirstName: "User"},
+	}
+	err := ch.handleMessage(context.Background(), msg)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("unknown-tag message must be dropped, got %q", inbound.Content)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestHandleMessage_TagOnlyMessageIgnored(t *testing.T) {
+	key := "agent:cron-job1-abc"
+	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
+
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(key, "Заказ еды")
+	ch.SetSessionBinder(binder)
+
+	// Known tag but no text and no media: nothing to route.
+	msg := &telego.Message{
+		Text:      "• Заказ еды #" + key,
+		MessageID: 12,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+		From:      &telego.User{ID: 789, FirstName: "User"},
+	}
+	err := ch.handleMessage(context.Background(), msg)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		t.Fatalf("tag-only message must be dropped, got %q", inbound.Content)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestHandleMessage_SessionTagPrefixBeatsReplyRouting(t *testing.T) {
+	prefixKey := "agent:cron-prefix-abc"
+	replyKey := "agent:cron-reply-xyz"
+	messageBus, ch := newCallbackTestChannel(t, permissiveCaller())
+
+	binder := channels.NewSessionBinder()
+	binder.BindLabel(prefixKey, "Префикс")
+	binder.BindLabel(replyKey, "Реплай")
+	binder.Bind("telegram", "12345", "99", replyKey)
+	ch.SetSessionBinder(binder)
+	// Owner enables the reply-based resolver hook (as the manager wiring does).
+	ch.SetOwner(ch)
+
+	msg := &telego.Message{
+		Text:      "#" + prefixKey + " привет",
+		MessageID: 13,
+		Chat:      telego.Chat{ID: 12345, Type: "private"},
+		From:      &telego.User{ID: 789, FirstName: "User"},
+		ReplyToMessage: &telego.Message{
+			MessageID: 99,
+			Text:      "старое сообщение",
+			From:      &telego.User{ID: 789, FirstName: "User"},
+		},
+	}
+	err := ch.handleMessage(context.Background(), msg)
+	require.NoError(t, err)
+
+	select {
+	case inbound := <-messageBus.InboundChan():
+		assert.Equal(t, prefixKey, inbound.SessionKey,
+			"explicit tag prefix must win over reply-based routing")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound message")
+	}
 }

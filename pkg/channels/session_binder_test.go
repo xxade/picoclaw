@@ -249,6 +249,38 @@ func TestHandleMessageWithContextUnresolvedReplyKeepsNoSessionKey(t *testing.T) 
 	}
 }
 
+func TestHandleMessageWithContextPrefixBeatsResolver(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	defer msgBus.Close()
+
+	binder := NewSessionBinder()
+	binder.Bind("test", "chat-1", "42", "agent:reply-session")
+
+	ch := &sessionResolvingTestChannel{
+		BaseChannel: NewBaseChannel("test", nil, msgBus, nil),
+		binder:      binder,
+	}
+	ch.SetOwner(ch)
+
+	// Both an explicit prefix session key (in the context) and a reply target
+	// bound to a different session: the prefix wins.
+	err := ch.HandleMessageWithContext(context.Background(), "chat-1", "текст", nil, bus.InboundContext{
+		ChatID:          "chat-1",
+		ChatType:        "direct",
+		SenderID:        "user-1",
+		ReplyToMessageID: "42",
+		SessionKey:      "agent:prefix-session",
+	})
+	if err != nil {
+		t.Fatalf("HandleMessageWithContext() error = %v", err)
+	}
+
+	msg := <-msgBus.InboundChan()
+	if msg.SessionKey != "agent:prefix-session" {
+		t.Fatalf("SessionKey = %q, want %q (prefix must beat reply routing)", msg.SessionKey, "agent:prefix-session")
+	}
+}
+
 func TestHandleMessageWithContextNoResolverKeepsNoSessionKey(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	defer msgBus.Close()

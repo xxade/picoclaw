@@ -26,6 +26,11 @@ type InboundContext struct {
 	SenderID  string `json:"sender_id"`
 	MessageID string `json:"message_id,omitempty"`
 
+	// SessionKey is the session the channel resolved this message to (e.g. a
+	// pasted «#363» session tag prefix). Empty means default scope-based
+	// routing.
+	SessionKey string `json:"session_key,omitempty"`
+
 	Mentioned bool `json:"mentioned,omitempty"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`

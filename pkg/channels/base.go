@@ -372,8 +372,10 @@ func (c *BaseChannel) HandleMessageWithContext(
 	// Session resolution: channels implementing SessionResolver (telegram) map
 	// replies and button presses back to the session that produced the
 	// referenced message, so the agent continues that session. Messages
-	// without a resolvable reply keep default scope-based routing.
-	if c.owner != nil {
+	// without a resolvable reply keep default scope-based routing. An explicit
+	// session key already resolved from the inbound context (a pasted «#<key>»
+	// tag prefix) wins — the resolver only fills in reply-based routing.
+	if msg.SessionKey == "" && c.owner != nil {
 		if resolver, ok := c.owner.(SessionResolver); ok {
 			if sessionKey := resolver.ResolveInboundSession(ctx, inboundCtx); sessionKey != "" {
 				msg.SessionKey = sessionKey

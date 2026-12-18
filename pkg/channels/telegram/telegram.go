@@ -1526,6 +1526,24 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 		mediaPaths = append(mediaPaths, parts.mediaPaths...)
 	}
 
+	// Pasted session tag: copying the tag from a session message («• Заказ
+	// еды #agent:cron-...») and pasting it at the start routes the message
+	// into that session. Unknown or expired tags are ignored (the message is
+	// dropped); a tag-only message with no text and no media is dropped by the
+	// empty-content check below. Parsing runs before quoted-reply prepending so
+	// the tag is matched at the true start of the user's text.
+	tagSessionKey := ""
+	if sessionKey, stripped, matched := c.parseSessionTagPrefix(content); matched {
+		if sessionKey == "" {
+			logger.DebugCF("telegram", "Session tag prefix ignored (unknown session)", map[string]any{
+				"chat_id": chatIDStr,
+			})
+			return nil
+		}
+		content = stripped
+		tagSessionKey = sessionKey
+	}
+
 	if content == "" && len(mediaPaths) == 0 {
 		return nil
 	}
@@ -1609,6 +1627,10 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	}
 	if message.ReplyToMessage != nil {
 		inboundCtx.ReplyToMessageID = fmt.Sprintf("%d", message.ReplyToMessage.MessageID)
+	}
+	if tagSessionKey != "" {
+		// Explicit tag-prefix routing wins over reply-based resolution.
+		inboundCtx.SessionKey = tagSessionKey
 	}
 
 	c.HandleMessageWithContext(

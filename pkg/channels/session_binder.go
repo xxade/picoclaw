@@ -30,9 +30,11 @@ type sessionLabel struct {
 //   - message bindings: delivered outbound message IDs → session keys, so
 //     inbound follow-ups (text replies and button presses) route back into
 //     the originating session instead of the chat's default one;
-//   - session labels: session keys → human-readable names (cron job names),
-//     so channels can render a visible session tag on that session's
-//     messages.
+//   - session labels: session keys → human-readable names (cron job names).
+//     Labels drive the visible session tag channels render on that session's
+//     messages, and double as the existence check for inbound tag prefixes:
+//     a message whose first line carries «#<session key>» routes into that
+//     session only while the session is still known (label unexpired).
 //
 // Both expire after sessionBindingTTL; lookups of unknown or expired entries
 // return "". The binder is shared between the Manager (which binds on
