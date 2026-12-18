@@ -89,7 +89,7 @@ Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules. 
 Use 'command' to execute shell commands directly. 
-Always provide a short 'label' (2-3 words) naming the task (e.g., 'Заказ еды', 'Проверка диска') — it is shown as the session tag on the job's messages and in the job list.`
+You MUST provide a short 'label' (2-3 words) naming the task (e.g., 'Заказ еды', 'Проверка диска') when adding — the call fails without it. It is shown as the session tag on the job's messages and in the job list.`
 }
 
 // Parameters returns the tool parameters schema
@@ -106,7 +106,7 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"label": map[string]any{
 				"type":        "string",
-				"description": "Short display name (2-3 words) for the job, composed by you to summarize the task (e.g., 'Заказ еды', 'Проверка диска'). Shown as the session tag on the job's messages and in the job list. Provide it on 'add'; on 'update' it renames the job.",
+				"description": "Short display name (2-3 words) for the job, composed by you to summarize the task (e.g., 'Заказ еды', 'Проверка диска'). REQUIRED for 'add' — the call fails without it. Shown as the session tag on the job's messages and in the job list; on 'update' it renames the job.",
 			},
 			"message": map[string]any{
 				"type":        "string",
@@ -181,6 +181,15 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *ToolResult 
 		return ErrorResult("message is required for add")
 	}
 
+	// label is required: the agent must name the job with a short 2-3 word
+	// summary. Without it the job's session tag would fall back to a truncated
+	// prompt, so the tool fails loudly and the agent retries with a name.
+	label, ok := args["label"].(string)
+	if !ok || strings.TrimSpace(label) == "" {
+		return ErrorResult("label is required for add: provide a short 2-3 word name for the job (e.g., 'Заказ еды')")
+	}
+	label = strings.TrimSpace(label)
+
 	var schedule cron.CronSchedule
 
 	// Check for at_seconds (one-time), every_seconds (recurring), or cron_expr
@@ -235,15 +244,9 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *ToolResult 
 		}
 	}
 
-	// Job display name: prefer the agent-provided short label; fall back to a
-	// truncated message preview when no label is given. The name doubles as the
-	// session tag registered when the job runs (see ExecuteJob).
-	label, _ := args["label"].(string)
-	label = strings.TrimSpace(label)
-	jobName := utils.Truncate(message, 30)
-	if label != "" {
-		jobName = utils.Truncate(label, 30)
-	}
+	// The label is the job's display name and, via ExecuteJob's
+	// RegisterSessionLabel, the session tag shown on its messages.
+	jobName := utils.Truncate(label, 30)
 
 	job, err := t.cronService.AddJob(
 		jobName,

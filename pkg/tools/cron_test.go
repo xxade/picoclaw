@@ -122,6 +122,7 @@ func TestCronTool_CommandBlockedFromRemoteChannel(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
+		"label":           "Test task",
 		"message":         "check disk",
 		"command":         "df -h",
 		"command_confirm": true,
@@ -144,6 +145,7 @@ func TestCronTool_CommandAllowedFromRemoteChannelAllowlist(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -162,6 +164,7 @@ func TestCronTool_CommandAllowedFromRemoteChatIDAllowlist(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "1234567890")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -180,6 +183,7 @@ func TestCronTool_CommandAllowedFromRemoteWildcardAllowlist(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -198,6 +202,7 @@ func TestCronTool_CommandAllowedRemoteWildcardRequiresNonEmptyChannel(t *testing
 	ctx := WithToolContext(context.Background(), "", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -219,6 +224,7 @@ func TestCronTool_CommandBlockedFromDifferentRemoteChatID(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "other-chat")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
+		"label":           "Test task",
 		"message":         "check disk",
 		"command":         "df -h",
 		"command_confirm": true,
@@ -242,6 +248,7 @@ func TestCronTool_CommandAllowedRemoteRequiresConfirmWhenAllowCommandDisabled(t 
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -263,6 +270,7 @@ func TestCronTool_AllowCommandDoesNotBypassRemoteAllowlist(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -281,6 +289,7 @@ func TestCronTool_CommandDoesNotRequireConfirmByDefault(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -302,6 +311,7 @@ func TestCronTool_CommandRequiresConfirmWhenAllowCommandDisabled(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "check disk",
 		"command":    "df -h",
 		"at_seconds": float64(60),
@@ -323,6 +333,7 @@ func TestCronTool_CommandAllowedWithConfirmWhenAllowCommandDisabled(t *testing.T
 	ctx := WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
+		"label":           "Test task",
 		"message":         "check disk",
 		"command":         "df -h",
 		"command_confirm": true,
@@ -348,6 +359,7 @@ func TestCronTool_CommandBlockedWhenExecDisabled(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
+		"label":           "Test task",
 		"message":         "check disk",
 		"command":         "df -h",
 		"command_confirm": true,
@@ -368,6 +380,7 @@ func TestCronTool_CommandAllowedFromInternalChannel(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "direct")
 	result := tool.Execute(ctx, map[string]any{
 		"action":          "add",
+		"label":           "Test task",
 		"message":         "check disk",
 		"command":         "df -h",
 		"command_confirm": true,
@@ -387,6 +400,7 @@ func TestCronTool_AddJobRequiresSessionContext(t *testing.T) {
 	tool := newTestCronTool(t)
 	result := tool.Execute(context.Background(), map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "reminder",
 		"at_seconds": float64(60),
 	})
@@ -405,6 +419,7 @@ func TestCronTool_NonCommandJobAllowedFromRemoteChannel(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "add",
+		"label":      "Test task",
 		"message":    "time to stretch",
 		"at_seconds": float64(600),
 	})
@@ -438,9 +453,9 @@ func TestCronTool_AddJobUsesLabelAsJobName(t *testing.T) {
 	}
 }
 
-// TestCronTool_AddJobFallsBackToMessageWithoutLabel verifies that when no label
-// is provided the job name falls back to the message preview.
-func TestCronTool_AddJobFallsBackToMessageWithoutLabel(t *testing.T) {
+// TestCronTool_AddJobRequiresLabel verifies that 'add' fails when no label is
+// provided, forcing the agent to supply a short job name.
+func TestCronTool_AddJobRequiresLabel(t *testing.T) {
 	tool := newTestCronTool(t)
 	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{
@@ -449,15 +464,33 @@ func TestCronTool_AddJobFallsBackToMessageWithoutLabel(t *testing.T) {
 		"at_seconds": float64(600),
 	})
 
-	if result.IsError {
-		t.Fatalf("add failed: %s", result.ForLLM)
+	if !result.IsError {
+		t.Fatal("expected error when label is missing, got success")
 	}
-	jobs := tool.cronService.ListJobs(true)
-	if len(jobs) != 1 {
-		t.Fatalf("expected 1 job, got %d", len(jobs))
+	if !strings.Contains(result.ForLLM, "label is required") {
+		t.Fatalf("expected 'label is required' error, got: %s", result.ForLLM)
 	}
-	if jobs[0].Name != "time to stretch" {
-		t.Fatalf("job.Name = %q, want message preview %q", jobs[0].Name, "time to stretch")
+	if len(tool.cronService.ListJobs(true)) != 0 {
+		t.Fatal("no job should be created when label is missing")
+	}
+}
+
+// TestCronTool_AddJobRejectsEmptyLabel verifies a whitespace-only label is rejected.
+func TestCronTool_AddJobRejectsEmptyLabel(t *testing.T) {
+	tool := newTestCronTool(t)
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{
+		"action":     "add",
+		"label":      "   ",
+		"message":    "time to stretch",
+		"at_seconds": float64(600),
+	})
+
+	if !result.IsError {
+		t.Fatal("expected error when label is empty, got success")
+	}
+	if !strings.Contains(result.ForLLM, "label is required") {
+		t.Fatalf("expected 'label is required' error, got: %s", result.ForLLM)
 	}
 }
 
