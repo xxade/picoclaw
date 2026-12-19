@@ -43,9 +43,41 @@ func richContentUnsupported(text string) bool {
 	return false
 }
 
+// normalizeRichListBullets rewrites decorative «•» bullets at the start of a
+// line into GFM list markers («- »), so Telegram's rich renderer turns them
+// into real list items. Telegram rich markdown only recognizes -, *, +, and
+// 1. as list markers: a «•» line is plain text, and the single newlines between
+// such lines collapse into one paragraph. The legacy renderers show «•» as
+// literal text (and keep the newlines), so this adaptation is rich-path only.
+// This is the same kind of channel-boundary adaptation as the <button> ->
+// tg-button-row conversion: the channel reshapes agent output into what the
+// target renderer understands.
+func normalizeRichListBullets(text string) string {
+	if !strings.Contains(text, "•") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if !strings.HasPrefix(trimmed, "•") {
+			continue
+		}
+		indent := line[:len(line)-len(trimmed)]
+		rest := strings.TrimLeft(strings.TrimPrefix(trimmed, "•"), " ")
+		lines[i] = indent + "- " + rest
+		changed = true
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
 // sendRichText sends one text message through sendRichMessage with raw
 // markdown. Telegram parses standard GFM markdown natively (tables, task
-// lists, headings, block quotes, <details>...), so no conversion is applied.
+// lists, headings, block quotes, <details>...), so no conversion is applied
+// except the «•» -> «- » list-marker adaptation rich markdown requires.
 func (c *TelegramChannel) sendRichText(
 	ctx context.Context,
 	chatID int64,
@@ -53,6 +85,7 @@ func (c *TelegramChannel) sendRichText(
 	text string,
 	replyToID string,
 ) (int, error) {
+	text = normalizeRichListBullets(text)
 	params := &telego.SendRichMessageParams{
 		ChatID:          tu.ID(chatID),
 		MessageThreadID: threadID,
@@ -79,6 +112,7 @@ func (c *TelegramChannel) richEnabled() bool {
 
 // editRichMessage replaces a message's content with a new rich message.
 func (c *TelegramChannel) editRichMessage(ctx context.Context, chatID int64, messageID int, text string) error {
+	text = normalizeRichListBullets(text)
 	_, err := c.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
 		ChatID:    tu.ID(chatID),
 		MessageID: messageID,

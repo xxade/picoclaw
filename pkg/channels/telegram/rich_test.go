@@ -161,3 +161,43 @@ func itoaTest(n int) string {
 	}
 	return string(d)
 }
+
+func TestNormalizeRichListBullets(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"no bullets here", "no bullets here"},
+		{"• Пн — 538 ₽", "- Пн — 538 ₽"},
+		{"•Пн — 538 ₽", "- Пн — 538 ₽"},
+		{"  • вложенный", "  - вложенный"},
+		{"item • inline", "item • inline"}, // inline bullet untouched
+		{"- already a list", "- already a list"},
+		{"Итог:\n\n• а\n• б", "Итог:\n\n- а\n- б"},
+	}
+	for _, c := range cases {
+		got := normalizeRichListBullets(c.in)
+		if got != c.want {
+			t.Errorf("normalizeRichListBullets(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestSendRichAdaptsBulletListMarkers(t *testing.T) {
+	var sent string
+	ch := richTestChannel(t, &stubCaller{
+		callFn: func(_ context.Context, _ string, data *ta.RequestData) (*ta.Response, error) {
+			var req struct {
+				RichMessage struct {
+					Markdown string `json:"markdown"`
+				} `json:"rich_message"`
+			}
+			_ = json.Unmarshal(data.BodyRaw, &req)
+			sent = req.RichMessage.Markdown
+			return okResponse(1), nil
+		},
+	})
+	src := "Итог:\n\n• Пн 21.12 — Плов — 538 ₽\n• Вт 22.12 — Фузилли — 489 ₽"
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{ChatID: "1", Content: src})
+	require.NoError(t, err)
+	assert.NotContains(t, sent, "•", "«•» bullets must be adapted to GFM list markers on the rich path")
+	assert.Contains(t, sent, "- Пн 21.12 — Плов — 538 ₽")
+	assert.Contains(t, sent, "- Вт 22.12 — Фузилли — 489 ₽")
+}
