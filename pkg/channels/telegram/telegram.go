@@ -493,9 +493,17 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		// over our HTML/MarkdownV2 conversion unless disabled or known to be
 		// over rich limits (e.g. >20 table columns).
 		if !isToolFeedback && c.richEnabled() && !richContentUnsupported(richChunk) {
-			msgID, err := c.sendRichText(ctx, chatID, threadID, richChunk, replyToID)
+			// Message-tool sends (cross-chat messages) get «•» bullets adapted
+			// to GFM list markers, since Telegram rich markdown only treats
+			// -, *, +, and 1. as list markers. Regular replies and turn-log
+			// segments are passed through untouched.
+			richText := richChunk
+			if outboundMessageIsFromMessageTool(msg) {
+				richText = normalizeRichListBullets(richText)
+			}
+			msgID, err := c.sendRichText(ctx, chatID, threadID, richText, replyToID)
 			if err == nil {
-				c.noteOutboundButtons(telegramChatKey(chatID, threadID), msgID, richChunk)
+				c.noteOutboundButtons(telegramChatKey(chatID, threadID), msgID, richText)
 				messageIDs = append(messageIDs, strconv.Itoa(msgID))
 				replyToID = ""
 				continue
@@ -788,6 +796,17 @@ func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
+}
+
+// outboundMessageIsFromMessageTool reports whether the message was sent
+// through the agent's message tool (a cross-chat send), as opposed to a
+// regular turn reply or turn-log segment. The message tool's send callback
+// marks its outbound context with bus.RawKeyMessageTool.
+func outboundMessageIsFromMessageTool(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.TrimSpace(msg.Context.Raw[bus.RawKeyMessageTool]) == "1"
 }
 
 func (c *TelegramChannel) currentToolFeedbackMessage(chatID string) (string, bool) {

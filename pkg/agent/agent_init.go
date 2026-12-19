@@ -177,6 +177,10 @@ func registerSharedTools(
 				mediaParts []bus.MediaPart,
 			) error {
 				outboundCtx := bus.NewOutboundContext(channel, chatID, replyToMessageID)
+				if outboundCtx.Raw == nil {
+					outboundCtx.Raw = make(map[string]string, 1)
+				}
+				outboundCtx.Raw[bus.RawKeyMessageTool] = "1"
 				outboundAgentID, outboundSessionKey, outboundScope := outboundTurnMetadata(
 					tools.ToolAgentID(ctx),
 					tools.ToolSessionKey(ctx),

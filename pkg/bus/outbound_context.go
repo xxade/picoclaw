@@ -2,6 +2,13 @@ package bus
 
 import "strings"
 
+// RawKeyMessageTool marks outbound messages produced by the agent's message
+// tool (cross-chat sends), distinguishing them from regular turn replies and
+// turn-log segments. Channels may adapt such messages at the transport
+// boundary (e.g. Telegram adapts «•» bullets to GFM list markers on the rich
+// path) without touching regular replies.
+const RawKeyMessageTool = "message_tool"
+
 // NewOutboundContext builds the minimal normalized addressing context required
 // to deliver an outbound text message or reply.
 func NewOutboundContext(channel, chatID, replyToMessageID string) InboundContext {
