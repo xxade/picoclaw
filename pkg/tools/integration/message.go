@@ -58,11 +58,19 @@ func (t *MessageTool) Name() string {
 	return "message"
 }
 
+// messageFormatNote is appended to the description so the agent formats the
+// content the way Telegram's rich renderer expects: `-` list items (one per
+// line) and blank lines between blocks render as a real list / paragraphs,
+// while `•` bullets and single line breaks collapse into one paragraph.
+const messageFormatNote = "Format with standard markdown: `-` for list items (one per line), " +
+	"a blank line between blocks, and **bold** for emphasis. Avoid `•` bullets and single line " +
+	"breaks — Telegram's rich renderer collapses them into a single paragraph."
+
 func (t *MessageTool) Description() string {
 	if !t.localMediaEnabled {
-		return "Send a text message to the user on a chat channel."
+		return "Send a text message to the user on a chat channel. " + messageFormatNote
 	}
-	return "Send a message to the user on a chat channel. Supports text-only, media-only, or text with media attachments."
+	return "Send a message to the user on a chat channel. Supports text-only, media-only, or text with media attachments. " + messageFormatNote
 }
 
 func (t *MessageTool) Parameters() map[string]any {
