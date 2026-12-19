@@ -159,6 +159,9 @@ func addChannelCommonConfig(settings map[string]any, bc *config.Channel) {
 	if len(bc.AllowFrom) > 0 {
 		settings["allow_from"] = []string(bc.AllowFrom)
 	}
+	if len(bc.AllowChats) > 0 {
+		settings["allow_chats"] = []string(bc.AllowChats)
+	}
 	if bc.ReasoningChannelID != "" {
 		settings["reasoning_channel_id"] = bc.ReasoningChannelID
 	}

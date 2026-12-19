@@ -7,6 +7,7 @@ export interface CoreConfigForm {
   toolFeedbackEnabled: boolean
   toolFeedbackMaxArgsLength: string
   toolFeedbackSeparateMessages: boolean
+  turnLogEnabled: boolean
   execEnabled: boolean
   allowRemote: boolean
   enableDenyPatterns: boolean
@@ -118,6 +119,7 @@ export const EMPTY_FORM: CoreConfigForm = {
   toolFeedbackEnabled: false,
   toolFeedbackMaxArgsLength: "300",
   toolFeedbackSeparateMessages: false,
+  turnLogEnabled: false,
   execEnabled: true,
   allowRemote: true,
   enableDenyPatterns: true,
@@ -302,6 +304,7 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
   const cron = asRecord(tools.cron)
   const exec = asRecord(tools.exec)
   const toolFeedback = asRecord(defaults.tool_feedback)
+  const turnLog = asRecord(defaults.turn_log)
 
   return {
     workspace: asString(defaults.workspace) || EMPTY_FORM.workspace,
@@ -325,6 +328,10 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
       toolFeedback.separate_messages === undefined
         ? EMPTY_FORM.toolFeedbackSeparateMessages
         : asBool(toolFeedback.separate_messages),
+    turnLogEnabled:
+      turnLog.enabled === undefined
+        ? EMPTY_FORM.turnLogEnabled
+        : asBool(turnLog.enabled),
     execEnabled:
       exec.enabled === undefined
         ? EMPTY_FORM.execEnabled

@@ -95,6 +95,7 @@ function serializeGroupTriggerForSubmit(value: unknown): unknown {
 
 const CHANNEL_COMMON_CONFIG_KEYS = new Set([
   "allow_from",
+  "allow_chats",
   "group_trigger",
   "placeholder",
   "reasoning_channel_id",
@@ -131,6 +132,8 @@ function buildSavePayload(
         payload[key] = serializeStringArrayForSubmit(
           normalizeAllowFromValues(value),
         )
+      } else if (key === "allow_chats") {
+        payload[key] = normalizeAllowFromValues(value)
       } else if (key === "group_trigger") {
         payload[key] = serializeGroupTriggerForSubmit(value)
       } else {

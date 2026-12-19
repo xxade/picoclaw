@@ -587,6 +587,9 @@ export function ConfigPage() {
                 max_args_length: toolFeedbackMaxArgsLength,
                 separate_messages: form.toolFeedbackSeparateMessages,
               },
+              turn_log: {
+                enabled: form.turnLogEnabled,
+              },
               max_tokens: maxTokens,
               context_window: contextWindow,
               max_tool_iterations: maxToolIterations,

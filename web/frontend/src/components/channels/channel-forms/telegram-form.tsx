@@ -55,6 +55,7 @@ export function TelegramForm({
   const typingConfig = asRecord(config.typing)
   const placeholderConfig = asRecord(config.placeholder)
   const placeholderEnabled = asBool(placeholderConfig.enabled)
+  const workingEmojiConfig = asRecord(config.working_emoji)
 
   return (
     <div className="space-y-6">
@@ -101,6 +102,18 @@ export function TelegramForm({
             />
           </div>
 
+          <div>
+            <SwitchCardField
+              label={t("channels.field.useMarkdownV2")}
+              hint={t("channels.form.desc.useMarkdownV2")}
+              checked={asBool(config.use_markdown_v2)}
+              onCheckedChange={(checked) =>
+                onChange("use_markdown_v2", checked)
+              }
+              ariaLabel={t("channels.field.useMarkdownV2")}
+            />
+          </div>
+
           <Field
             label={t("channels.field.tableMode")}
             hint={t("channels.form.desc.tableMode")}
@@ -132,6 +145,56 @@ export function TelegramForm({
               inputMode="numeric"
             />
           </Field>
+
+          <Field
+            label={t("channels.field.mediaGroupDelayMs")}
+            hint={t("channels.form.desc.mediaGroupDelayMs")}
+          >
+            <Input
+              value={
+                config.media_group_delay_ms != null
+                  ? String(config.media_group_delay_ms)
+                  : ""
+              }
+              onChange={(e) =>
+                onChange(
+                  "media_group_delay_ms",
+                  e.target.value === "" ? 0 : Number(e.target.value) || 0,
+                )
+              }
+              placeholder="500"
+              inputMode="numeric"
+            />
+          </Field>
+
+          <Field
+            label={t("channels.field.workingEmojiSet")}
+            hint={t("channels.form.desc.workingEmojiSet")}
+          >
+            <Input
+              value={asString(workingEmojiConfig.set)}
+              onChange={(e) =>
+                onChange("working_emoji", {
+                  ...workingEmojiConfig,
+                  set: e.target.value,
+                })
+              }
+              placeholder="blackwhiteqq_by_emsetbot"
+            />
+          </Field>
+
+          <ChannelArrayListField
+            label={t("channels.field.workingEmojiIds")}
+            hint={t("channels.form.desc.workingEmojiIds")}
+            value={asStringArray(workingEmojiConfig.ids)}
+            onChange={(value) =>
+              onChange("working_emoji", { ...workingEmojiConfig, ids: value })
+            }
+            placeholder={t("channels.field.workingEmojiIdsPlaceholder")}
+            fieldPath="working_emoji.ids"
+            registerFlusher={registerArrayFieldFlusher}
+            resetVersion={arrayFieldResetVersion}
+          />
         </CardContent>
       </Card>
 
@@ -155,6 +218,18 @@ export function TelegramForm({
             placeholder={t("channels.field.allowFromPlaceholder")}
             parser={parseAllowFromInput}
             fieldPath="allow_from"
+            registerFlusher={registerArrayFieldFlusher}
+            resetVersion={arrayFieldResetVersion}
+          />
+
+          <ChannelArrayListField
+            label={t("channels.field.allowChats")}
+            hint={t("channels.form.desc.allowChats")}
+            value={asStringArray(config.allow_chats)}
+            onChange={(value) => onChange("allow_chats", value)}
+            placeholder={t("channels.field.allowChatsPlaceholder")}
+            parser={parseAllowFromInput}
+            fieldPath="allow_chats"
             registerFlusher={registerArrayFieldFlusher}
             resetVersion={arrayFieldResetVersion}
           />

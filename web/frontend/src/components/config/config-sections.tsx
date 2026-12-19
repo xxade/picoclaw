@@ -183,6 +183,14 @@ export function AgentDefaultsSection({
         </Field>
       )}
 
+      <SwitchCardField
+        label={t("pages.config.turn_log_enabled")}
+        hint={t("pages.config.turn_log_enabled_hint")}
+        layout="setting-row"
+        checked={form.turnLogEnabled}
+        onCheckedChange={(checked) => onFieldChange("turnLogEnabled", checked)}
+      />
+
       <Field
         label={t("pages.config.max_tokens")}
         hint={t("pages.config.max_tokens_hint")}
