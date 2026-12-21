@@ -1328,8 +1328,9 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 	// verbatim so the agent executes it as a command in the session this message
 	// belongs to (resolved via ReplyToMessageID), instead of surfacing it to the
 	// LLM as a plain button press. Non-command data keeps the press wrapper.
+	isCommandButton := commands.HasCommandPrefix(data)
 	content := data
-	if !commands.HasCommandPrefix(data) {
+	if !isCommandButton {
 		content = fmt.Sprintf("[button pressed: %s]", data)
 	}
 
@@ -1339,6 +1340,14 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 		"first_name":  user.FirstName,
 		"is_group":    fmt.Sprintf("%t", peerKind == "group"),
 		"button_data": data,
+	}
+	if isCommandButton {
+		// A command button (e.g. the stop button) acts on the session's
+		// already-running turn. Suppress the auto working placeholder:
+		// sending one would abandon the active turn-log message
+		// (RecordPlaceholder drops it) and deliver the result to a fresh
+		// message instead of updating the message that carries the button.
+		metadata["suppress_placeholder"] = "1"
 	}
 
 	inboundCtx := bus.InboundContext{

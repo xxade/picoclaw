@@ -406,7 +406,10 @@ func (c *BaseChannel) HandleMessageWithContext(
 		// Skip when the message contains audio: the agent will send the
 		// placeholder after transcription completes, so the user sees
 		// "Thinking…" only once the voice has been processed.
-		if !audioAnnotationRe.MatchString(content) {
+		// Also skip when the inbound opts out (suppress_placeholder): a
+		// control message such as the stop button acts on an already-running
+		// turn, and a fresh placeholder would abandon that turn's log message.
+		if !audioAnnotationRe.MatchString(content) && !inboundSuppressesPlaceholder(inboundCtx) {
 			if pc, ok := c.owner.(PlaceholderCapable); ok {
 				if phID, err := pc.SendPlaceholder(ctx, deliveryChatID); err == nil && phID != "" {
 					c.placeholderRecorder.RecordPlaceholder(c.name, deliveryChatID, phID)
@@ -436,6 +439,16 @@ func (c *BaseChannel) HandleInboundContext(
 	senderOpts ...bus.SenderInfo,
 ) error {
 	return c.HandleMessageWithContext(ctx, deliveryChatID, content, media, inboundCtx, senderOpts...)
+}
+
+// inboundSuppressesPlaceholder reports whether the inbound context opts out of
+// the auto working placeholder. Control messages — e.g. the Telegram stop
+// button, which acts on an already-running turn — set
+// Raw["suppress_placeholder"] so no fresh placeholder is sent; a placeholder
+// would abandon the active turn-log message (RecordPlaceholder drops it) and
+// route the result to a new message instead of the one carrying the button.
+func inboundSuppressesPlaceholder(ctx bus.InboundContext) bool {
+	return ctx.Raw["suppress_placeholder"] == "1"
 }
 
 func (c *BaseChannel) SetRunning(running bool) {

@@ -2,8 +2,6 @@ package commands
 
 import (
 	"context"
-	"fmt"
-	"strings"
 )
 
 func stopCommand() Definition {
@@ -26,27 +24,13 @@ func stopCommand() Definition {
 	}
 }
 
-// FormatStopReply renders a user-facing reply for a stop request.
+// FormatStopReply renders a user-facing reply for a stop request. A stopped
+// task gets the concise "Stopped": the Telegram stop button renders this in
+// place of itself in the working message (the turn-log final), so there is no
+// separate "Task stopped … was canceled" notice anymore.
 func FormatStopReply(result StopResult) string {
 	if !result.Stopped {
 		return "No active task to stop."
 	}
-
-	taskName := compactStopTaskName(result.TaskName)
-	if taskName == "" {
-		return "Task stopped. Current task was canceled."
-	}
-
-	return fmt.Sprintf("Task stopped. %q was canceled.", taskName)
-}
-
-func compactStopTaskName(taskName string) string {
-	taskName = strings.Join(strings.Fields(strings.TrimSpace(taskName)), " ")
-	if taskName == "" {
-		return ""
-	}
-	if len(taskName) > 80 {
-		return taskName[:77] + "..."
-	}
-	return taskName
+	return "Stopped"
 }

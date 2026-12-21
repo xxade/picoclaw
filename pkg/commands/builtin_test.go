@@ -75,7 +75,7 @@ func TestBuiltinStop_UsesRuntimeStopper(t *testing.T) {
 	if res.Outcome != OutcomeHandled {
 		t.Fatalf("/stop: outcome=%v, want=%v", res.Outcome, OutcomeHandled)
 	}
-	if reply != "Task stopped. \"sync the long running job\" was canceled." {
+	if reply != "Stopped" {
 		t.Fatalf("/stop reply=%q", reply)
 	}
 }
