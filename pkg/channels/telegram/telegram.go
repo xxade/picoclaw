@@ -155,8 +155,12 @@ func (c *TelegramChannel) noteOutboundButtons(chatKey string, messageID int, ric
 // disabled buttons (best-effort). When the retired message is the one being
 // edited (its buttons were removed by the edit itself), no rewrite is needed —
 // Telegram already renders them away.
+//
+// A button-free message with a LOWER id than the live button is an edit of an
+// older message (e.g. closing a superseded working log with «Interrupted»),
+// not the bot moving on — the live button message stays valid.
 func (c *TelegramChannel) retireButtonMessage(chatKey string, newMessageID int) {
-	v, ok := c.buttonMessages.LoadAndDelete(chatKey)
+	v, ok := c.buttonMessages.Load(chatKey)
 	if !ok {
 		return
 	}
@@ -165,8 +169,19 @@ func (c *TelegramChannel) retireButtonMessage(chatKey string, newMessageID int) 
 		return
 	}
 	if prev.messageID == newMessageID {
+		// The message whose buttons were removed IS the live button message
+		// (e.g. the stop button message finalized as «Stopped»). Retire it — drop
+		// the record; Telegram already renders the buttons away, so no rewrite.
+		c.buttonMessages.Delete(chatKey)
 		return
 	}
+	if newMessageID < prev.messageID {
+		// Editing an OLDER message (lower id) than the live button: unrelated to
+		// the live button, so leave it valid and pressable.
+		return
+	}
+	// A button-free message with a HIGHER id supersedes the live button: retire it.
+	c.buttonMessages.Delete(chatKey)
 	c.grayOutButtons(chatKey, prev)
 }
 

@@ -2162,6 +2162,50 @@ func TestNoteOutboundButtons_RetireOnButtonlessSupersede(t *testing.T) {
 	assert.False(t, ok, "retired button message must leave the press guard")
 }
 
+// TestNoteOutboundButtons_OldMessageEditKeepsLiveButton verifies that editing an
+// OLDER message to button-free content (e.g. closing a superseded working log
+// with «Interrupted») does NOT retire the chat's live button message (a newer
+// message). The live stop button must stay pressable.
+func TestNoteOutboundButtons_OldMessageEditKeepsLiveButton(t *testing.T) {
+	var mu sync.Mutex
+	var editedIDs []int
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if strings.Contains(url, "editMessageText") {
+				var params map[string]any
+				require.NoError(t, json.Unmarshal(data.BodyRaw, &params))
+				mu.Lock()
+				if id, ok := params["message_id"].(float64); ok {
+					editedIDs = append(editedIDs, int(id))
+				}
+				mu.Unlock()
+			}
+			return &ta.Response{Ok: true}, nil
+		},
+	}
+	_, ch := newCallbackTestChannel(t, caller)
+
+	buttonContent := `<tg-button-row><tg-button type="callback_data" data="stop" style="danger">Стоп</tg-button></tg-button-row>`
+
+	// The current working message carries the live stop button (id 42).
+	ch.noteOutboundButtons("12345", 42, buttonContent)
+
+	// An OLDER message (id 41) is edited to button-free content (marked
+	// «Interrupted»). This must not gray out or retire the live button (id 42).
+	ch.noteOutboundButtons("12345", 41, "Interrupted")
+
+	// Give any async gray-out a moment; none must target the live message.
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	ids := append([]int(nil), editedIDs...)
+	mu.Unlock()
+	assert.Empty(t, ids, "editing an older message must not gray out the live button")
+
+	rec, ok := ch.buttonMessages.Load("12345")
+	require.True(t, ok, "the live button record must survive an older-message edit")
+	assert.Equal(t, 42, rec.(buttonMessageRecord).messageID, "the live button message must stay id 42")
+}
+
 func TestHandleCallbackQuery_PressAfterRetireIgnored(t *testing.T) {
 	_, messageBus, ch, answeredText := newStalePressTestChannel(t)
 
