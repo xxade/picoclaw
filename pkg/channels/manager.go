@@ -513,7 +513,23 @@ func (m *Manager) toolFeedbackSeparateMessagesEnabled() bool {
 // Implements PlaceholderRecorder.
 func (m *Manager) RecordPlaceholder(channel, chatID, placeholderID string) {
 	key := channel + ":" + chatID
+
+	// A placeholder superseded before the turn adopts it into a turn-log is
+	// orphaned: it would otherwise linger with its Working indicator and stop
+	// button. This happens when messages arrive faster than the turn produces
+	// its first delivered segment (the turn-log is only created on the first
+	// such segment). Mark the orphaned placeholder "Interrupted".
+	if v, loaded := m.placeholders.Load(key); loaded {
+		if entry, ok := v.(placeholderEntry); ok && entry.id != "" && entry.id != placeholderID {
+			logger.InfoCF("channels", "placeholder superseded before adoption, marking Interrupted", map[string]any{
+				"channel": channel, "chat_id": chatID, "old": entry.id, "new": placeholderID,
+			})
+			m.finalizeOrphanedPlaceholder(channel, chatID, entry.id)
+		}
+	}
+
 	m.placeholders.Store(key, placeholderEntry{id: placeholderID, createdAt: time.Now()})
+
 	// A new placeholder means a new turn started: abandon any stale turn log
 	// for this chat (e.g. a previous turn that ended without a final answer)
 	// so its segments never leak into the new turn's log. When the abandoned
@@ -523,6 +539,9 @@ func (m *Manager) RecordPlaceholder(channel, chatID, placeholderID string) {
 	if v, loaded := m.turnLogs.LoadAndDelete(key); loaded {
 		if tl, ok := v.(*turnLog); ok {
 			if !tl.isFinalized() && tl.messageIDRef() != "" {
+				logger.InfoCF("channels", "active turn-log superseded, marking Interrupted", map[string]any{
+					"channel": channel, "chat_id": chatID,
+				})
 				m.finalizeInterruptedTurnLog(tl)
 			} else {
 				tl.stop()
@@ -539,7 +558,47 @@ func (m *Manager) finalizeInterruptedTurnLog(tl *turnLog) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = tl.finalizeInterrupted(ctx)
+		if err := tl.finalizeInterrupted(ctx); err != nil {
+			logger.InfoCF("channels", "interrupted turn-log edit failed", map[string]any{
+				"channel": tl.channel, "chat_id": tl.chatID, "error": err.Error(),
+			})
+		}
+	}()
+}
+
+// finalizeOrphanedPlaceholder marks a placeholder that was superseded before
+// the turn adopted it into a turn-log. The placeholder message (sent with the
+// stop button) is closed with the "Interrupted" marker through a minimal
+// turn-log so the Working footer and button collapse in place.
+func (m *Manager) finalizeOrphanedPlaceholder(channel, chatID, messageID string) {
+	m.mu.RLock()
+	ch, ok := m.channels[channel]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	tlc, ok := ch.(TurnLogCapableChannel)
+	if !ok {
+		return
+	}
+	tl := newTurnLog(
+		channel, chatID, tlc, 0, DefaultTurnLogThrottle,
+		func(ctx context.Context, content string) (string, error) {
+			return tlc.TurnLogSend(ctx, chatID, content)
+		},
+		func(ctx context.Context, messageID, content string) error {
+			return tlc.TurnLogEdit(ctx, chatID, messageID, content)
+		},
+	)
+	tl.adoptMessage(messageID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := tl.finalizeInterrupted(ctx); err != nil {
+			logger.InfoCF("channels", "orphaned placeholder Interrupted edit failed", map[string]any{
+				"channel": channel, "chat_id": chatID, "message_id": messageID, "error": err.Error(),
+			})
+		}
 	}()
 }
 

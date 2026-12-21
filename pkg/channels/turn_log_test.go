@@ -645,3 +645,44 @@ func TestRecordPlaceholder_MarksInterruptedTurnLog(t *testing.T) {
 		t.Fatalf("tool block must be retained in the interrupted log, got %q", lastEdit)
 	}
 }
+
+// TestRecordPlaceholder_MarksOrphanedPlaceholderInterrupted verifies that a
+// placeholder superseded before the turn adopted it into a turn-log (orphaned —
+// no turn-log was ever created for it) is still closed with the "Interrupted"
+// marker instead of lingering with its Working indicator and stop button. This
+// is the common case when messages arrive faster than the turn's first output.
+func TestRecordPlaceholder_MarksOrphanedPlaceholderInterrupted(t *testing.T) {
+	m := newTestManager()
+	m.config = &config.Config{}
+	m.config.Agents.Defaults.TurnLog.Enabled = true
+
+	ch := &turnLogIntegrationChannel{}
+	m.channels["telegram"] = ch
+
+	// First message's placeholder is recorded but not yet adopted into a turn-log.
+	m.RecordPlaceholder("telegram", "42", "msg-1")
+
+	// A second message supersedes it before adoption → msg-1 is orphaned.
+	m.RecordPlaceholder("telegram", "42", "msg-2")
+
+	// The orphaned placeholder must be edited to "Interrupted" (footer collapses).
+	var lastEdit string
+	var edits int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, lastEdit, edits = ch.snapshot()
+		if edits > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if edits == 0 {
+		t.Fatal("expected the orphaned placeholder to be edited")
+	}
+	if !strings.Contains(lastEdit, interruptedMarker) {
+		t.Fatalf("orphaned placeholder must carry the %q marker, got %q", interruptedMarker, lastEdit)
+	}
+	if strings.Contains(lastEdit, "Working") {
+		t.Fatalf("Working footer must collapse on Interrupted, got %q", lastEdit)
+	}
+}
