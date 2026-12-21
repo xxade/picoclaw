@@ -129,6 +129,20 @@ func (al *AgentLoop) markPendingStop(sessionKey string) {
 	al.pendingStops.Store(sessionKey, struct{}{})
 }
 
+// isStopButtonPress reports whether the inbound message is a press of the
+// Telegram «Стоп» inline button (command-prefixed callback data carrying the
+// suppress_placeholder marker), as opposed to a typed "/stop" text command.
+// Button presses act on the message they were pressed on: when no turn is
+// running anymore, the press is silently dropped instead of replying "No
+// active task to stop." — the channel already acknowledged the callback.
+func isStopButtonPress(msg bus.InboundMessage) bool {
+	if strings.TrimSpace(msg.Context.Raw["suppress_placeholder"]) != "1" {
+		return false
+	}
+	cmdName, ok := commands.CommandName(msg.Content)
+	return ok && cmdName == "stop"
+}
+
 func (al *AgentLoop) takePendingStop(sessionKey string) bool {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {

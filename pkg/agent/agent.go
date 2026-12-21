@@ -234,6 +234,21 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				continue
 			}
 
+			// Session claimed — no turn is running for this session. A «Стоп»
+			// button press here means the turn finished just before the
+			// callback arrived (or none ever ran): drop it silently — the
+			// channel already answered the callback query, and a "No active
+			// task to stop." reply would be noise next to the finished answer.
+			// A typed "/stop" keeps its normal reply path.
+			if isStopButtonPress(msg) {
+				logger.InfoCF("agent", "DIAG stop button press dropped (no active turn)", map[string]any{
+					"session_key": sessionKey,
+					"chat_id":     msg.ChatID,
+				})
+				al.releaseSessionTurnState(sessionKey, placeholder)
+				continue
+			}
+
 			// Session claimed — spawn a worker goroutine that acquires a semaphore
 			// slot. The goroutine is spawned immediately so the main loop keeps
 			// draining the inbound channel. The goroutine blocks on the semaphore.
