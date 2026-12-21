@@ -393,6 +393,13 @@ func (ts *turnState) setPhase(phase TurnPhase) {
 	ts.phase = phase
 }
 
+// currentPhase returns the turn's current phase.
+func (ts *turnState) currentPhase() TurnPhase {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.phase
+}
+
 func (ts *turnState) setIteration(iteration int) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()

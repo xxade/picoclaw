@@ -18,6 +18,11 @@ func stopCommand() Definition {
 			if err != nil {
 				return req.Reply("Failed to stop task: " + err.Error())
 			}
+			if result.Suppress {
+				// The turn is already delivering its answer — stay silent so no
+				// redundant message is sent next to it.
+				return nil
+			}
 
 			return req.Reply(FormatStopReply(result))
 		},
@@ -27,8 +32,12 @@ func stopCommand() Definition {
 // FormatStopReply renders a user-facing reply for a stop request. A stopped
 // task gets the concise "Stopped": the Telegram stop button renders this in
 // place of itself in the working message (the turn-log final), so there is no
-// separate "Task stopped … was canceled" notice anymore.
+// separate "Task stopped … was canceled" notice anymore. An empty string means
+// no reply should be sent (see StopResult.Suppress).
 func FormatStopReply(result StopResult) string {
+	if result.Suppress {
+		return ""
+	}
 	if !result.Stopped {
 		return "No active task to stop."
 	}

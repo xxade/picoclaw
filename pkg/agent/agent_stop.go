@@ -7,6 +7,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/commands"
+	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
 func (al *AgentLoop) tryHandleStopCommand(
@@ -20,13 +21,18 @@ func (al *AgentLoop) tryHandleStopCommand(
 	}
 
 	result, err := al.stopActiveTurnForSession(sessionKey)
+	logger.InfoCF("agent", "DIAG tryHandleStopCommand", map[string]any{
+		"session_key": sessionKey,
+		"stopped":     result.Stopped,
+		"err":         err,
+	})
 
 	// This function is only called when loaded=true (another turn already
 	// claimed this session). If stopActiveTurnForSession found a pending
 	// placeholder but didn't stop it, that placeholder belongs to the other
 	// message's worker which hasn't started yet — arm a pending stop so the
 	// worker will bail when it checks before running.
-	if err == nil && !result.Stopped {
+	if err == nil && !result.Stopped && !result.Suppress {
 		if ts := al.getActiveTurnState(sessionKey); ts != nil {
 			snap := ts.snapshot()
 			if strings.HasPrefix(snap.TurnID, pendingTurnPrefix) {
@@ -34,6 +40,12 @@ func (al *AgentLoop) tryHandleStopCommand(
 				result.Stopped = true
 			}
 		}
+	}
+
+	if result.Suppress {
+		// The turn is already delivering its final answer. A "Stopped" message
+		// would be a redundant second message next to the answer — stay silent.
+		return true
 	}
 
 	reply := commands.FormatStopReply(result)
@@ -60,8 +72,28 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 	al.clearPendingSkills(sessionKey)
 
 	ts := al.getActiveTurnState(sessionKey)
+	var phase string
+	if ts != nil {
+		phase = string(ts.currentPhase())
+	}
+	logger.InfoCF("agent", "DIAG stopActiveTurnForSession", map[string]any{
+		"session_key":      sessionKey,
+		"turn_state_found": ts != nil,
+		"phase":            phase,
+		"cleared_steering": cleared,
+	})
 	if ts == nil {
 		result.Stopped = cleared > 0
+		return result, nil
+	}
+
+	// If the turn is already finalizing/completed, its final answer is being
+	// (or has just been) delivered. Stopping is too late to prevent it, and a
+	// "Stopped" reply would arrive as a redundant second message next to the
+	// answer. Suppress the reply entirely and leave the turn alone (no hard
+	// abort, so the delivered answer is not rolled back from history).
+	if phase := ts.currentPhase(); phase == TurnPhaseFinalizing || phase == TurnPhaseCompleted {
+		result.Suppress = true
 		return result, nil
 	}
 

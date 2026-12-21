@@ -274,7 +274,14 @@ func (c *TelegramChannel) ResolveInboundSession(_ context.Context, inboundCtx bu
 	if c.sessionBinder == nil || strings.TrimSpace(inboundCtx.ReplyToMessageID) == "" {
 		return ""
 	}
-	return c.sessionBinder.Lookup(c.Name(), inboundCtx.ChatID, inboundCtx.ReplyToMessageID)
+	key := c.sessionBinder.Lookup(c.Name(), inboundCtx.ChatID, inboundCtx.ReplyToMessageID)
+	logger.InfoCF("telegram", "DIAG ResolveInboundSession", map[string]any{
+		"chat_id":             inboundCtx.ChatID,
+		"reply_to_message_id": inboundCtx.ReplyToMessageID,
+		"resolved_session":    key,
+		"button_data":         inboundCtx.Raw["button_data"],
+	})
+	return key
 }
 
 type telegramMediaGroup struct {

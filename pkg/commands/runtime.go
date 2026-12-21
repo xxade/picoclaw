@@ -42,6 +42,11 @@ type ContextStats struct {
 type StopResult struct {
 	Stopped  bool
 	TaskName string
+	// Suppress tells the caller to send NO reply at all. It is set when the
+	// turn is already finalizing/completed (its answer is being or has been
+	// delivered), so a "Stopped" message would be a redundant second message
+	// next to the answer.
+	Suppress bool
 }
 
 // Runtime provides runtime dependencies to command handlers. It is constructed

@@ -186,6 +186,15 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				continue
 			}
 
+			if commands.HasCommandPrefix(msg.Content) {
+				logger.InfoCF("agent", "DIAG command inbound", map[string]any{
+					"session_key": sessionKey,
+					"content":     utils.Truncate(msg.Content, 40),
+					"chat_id":     msg.ChatID,
+					"channel":     msg.Channel,
+				})
+			}
+
 			// Atomically claim the session key with a unique placeholder sentinel
 			// to prevent a TOCTOU race where multiple messages for the same session
 			// pass the Load check before either registers.
@@ -197,6 +206,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				phase:  TurnPhaseSetup,
 			}
 			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+				logger.InfoCF("agent", "DIAG session loaded (turn active)", map[string]any{
+					"session_key": sessionKey,
+					"is_command":  commands.HasCommandPrefix(msg.Content),
+					"content":     utils.Truncate(msg.Content, 40),
+				})
 				if al.tryHandleStopCommand(ctx, msg, sessionKey) {
 					continue
 				}
@@ -223,6 +237,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// Session claimed — spawn a worker goroutine that acquires a semaphore
 			// slot. The goroutine is spawned immediately so the main loop keeps
 			// draining the inbound channel. The goroutine blocks on the semaphore.
+			logger.InfoCF("agent", "DIAG session claimed (new turn)", map[string]any{
+				"session_key": sessionKey,
+				"content":     utils.Truncate(msg.Content, 40),
+				"chat_id":     msg.ChatID,
+			})
 			go func(m bus.InboundMessage, ph *turnState) {
 				var releaseSession bool
 				// Acquire semaphore slot (blocks if at capacity)
