@@ -906,8 +906,10 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 
 	if emoji := c.pickWorkingEmoji(); c.workingEmojiConfigured() && (emoji.ID != "" || emoji.Alt != "") {
 		if c.richEnabled() {
-			msgID, err := c.sendRichText(ctx, cid, threadID, workingFooterRich(emoji), "")
+			button := workingStopButtonRich(emoji)
+			msgID, err := c.sendRichText(ctx, cid, threadID, button, "")
 			if err == nil {
+				c.noteOutboundButtons(telegramChatKey(cid, threadID), msgID, button)
 				return strconv.Itoa(msgID), nil
 			}
 			if !richParseFailure(err) {
@@ -1322,7 +1324,14 @@ func (c *TelegramChannel) handleCallbackQuery(ctx context.Context, query telego.
 		DisplayName: user.FirstName,
 	}
 
-	content := fmt.Sprintf("[button pressed: %s]", data)
+	// Command-prefixed callback data (e.g. the stop button's "/stop") is injected
+	// verbatim so the agent executes it as a command in the session this message
+	// belongs to (resolved via ReplyToMessageID), instead of surfacing it to the
+	// LLM as a plain button press. Non-command data keeps the press wrapper.
+	content := data
+	if !commands.HasCommandPrefix(data) {
+		content = fmt.Sprintf("[button pressed: %s]", data)
+	}
 
 	metadata := map[string]string{
 		"user_id":     platformID,

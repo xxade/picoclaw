@@ -213,10 +213,15 @@ func (c *TelegramChannel) fetchWorkingEmojiSet(ctx context.Context, setName stri
 	return pool, nil
 }
 
-// workingFooterRich renders the indicator for the rich markdown renderer: a
-// tg-emoji tag carrying the custom emoji ID (attribute is emoji-id) followed
-// by the "Working" label.
-func workingFooterRich(e workingEmoji) string {
+// workingStopButtonRich renders the stop button that replaces the "Working"
+// indicator while a turn is in progress: a solo, left-aligned danger button row
+// carrying a random custom emoji from the working pool plus the "Стоп" label.
+// Pressing it routes "/stop" into the session the message belongs to (the
+// command passthrough in handleCallbackQuery), so it cancels that session's
+// active turn — including cron sessions. The button closes the log only while
+// no final answer has arrived yet (turnLogHasFinal), so it disappears when the
+// turn completes. Empty when no custom emoji is available.
+func workingStopButtonRich(e workingEmoji) string {
 	if e.ID == "" {
 		return ""
 	}
@@ -224,7 +229,9 @@ func workingFooterRich(e workingEmoji) string {
 	if alt == "" {
 		alt = defaultWorkingAlt
 	}
-	return fmt.Sprintf(`<tg-emoji emoji-id="%s">%s</tg-emoji> Working`, e.ID, alt)
+	return fmt.Sprintf(
+		`<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger"><tg-emoji emoji-id="%s">%s</tg-emoji> Стоп</tg-button></tg-button-row>`,
+		e.ID, alt)
 }
 
 // workingFooterPlain renders the indicator without rich markdown: the unicode

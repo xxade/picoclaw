@@ -264,15 +264,16 @@ func TestWorkingEmojiIDsMode(t *testing.T) {
 	}
 }
 
-func TestWorkingFooterRichFormat(t *testing.T) {
-	got := workingFooterRich(workingEmoji{ID: "123", Alt: "🌟"})
-	if got != `<tg-emoji emoji-id="123">🌟</tg-emoji> Working` {
-		t.Fatalf("rich footer format wrong (emoji must come first), got %q", got)
+func TestWorkingStopButtonRichFormat(t *testing.T) {
+	got := workingStopButtonRich(workingEmoji{ID: "123", Alt: "🌟"})
+	want := `<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger"><tg-emoji emoji-id="123">🌟</tg-emoji> Стоп</tg-button></tg-button-row>`
+	if got != want {
+		t.Fatalf("stop button format wrong (emoji must come first), got %q", got)
 	}
-	if workingFooterRich(workingEmoji{}) != "" {
-		t.Fatal("empty entry must yield empty footer")
+	if workingStopButtonRich(workingEmoji{}) != "" {
+		t.Fatal("empty entry must yield empty button")
 	}
-	if workingFooterRich(workingEmoji{ID: "123"}) != `<tg-emoji emoji-id="123">🖤</tg-emoji> Working` {
+	if workingStopButtonRich(workingEmoji{ID: "123"}) != `<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger"><tg-emoji emoji-id="123">🖤</tg-emoji> Стоп</tg-button></tg-button-row>` {
 		t.Fatal("missing alt must fall back to default")
 	}
 	if got := workingFooterPlain(workingEmoji{ID: "123", Alt: "🦋"}); got != "🦋 Working" {

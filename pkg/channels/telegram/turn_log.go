@@ -40,7 +40,7 @@ func (c *TelegramChannel) RenderTurnLog(segments []channels.TurnLogSegment) stri
 	working := c.pickWorkingEmoji()
 	var body string
 	if c.richEnabled() {
-		body = renderTurnLogRich(segments, workingFooterRich(working))
+		body = renderTurnLogRich(segments, workingStopButtonRich(working))
 	} else {
 		body = renderTurnLogPlain(segments, workingFooterPlain(working))
 	}
