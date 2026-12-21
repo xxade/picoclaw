@@ -516,12 +516,31 @@ func (m *Manager) RecordPlaceholder(channel, chatID, placeholderID string) {
 	m.placeholders.Store(key, placeholderEntry{id: placeholderID, createdAt: time.Now()})
 	// A new placeholder means a new turn started: abandon any stale turn log
 	// for this chat (e.g. a previous turn that ended without a final answer)
-	// so its segments never leak into the new turn's log.
+	// so its segments never leak into the new turn's log. When the abandoned
+	// log was still running (an in-progress turn interrupted by this new
+	// message — steering), close it with the "Interrupted" marker instead of
+	// leaving it frozen with its Working indicator and stop button.
 	if v, loaded := m.turnLogs.LoadAndDelete(key); loaded {
 		if tl, ok := v.(*turnLog); ok {
-			tl.stop()
+			if !tl.isFinalized() && tl.messageIDRef() != "" {
+				m.finalizeInterruptedTurnLog(tl)
+			} else {
+				tl.stop()
+			}
 		}
 	}
+}
+
+// finalizeInterruptedTurnLog closes a superseded turn log with the "Interrupted"
+// marker in the background, so the inbound path that called RecordPlaceholder
+// is not blocked by the Telegram edit. Best-effort: a failed edit simply leaves
+// the interrupted message as it was.
+func (m *Manager) finalizeInterruptedTurnLog(tl *turnLog) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = tl.finalizeInterrupted(ctx)
+	}()
 }
 
 // SendPlaceholder sends a "Thinking…" placeholder for the given channel/chatID

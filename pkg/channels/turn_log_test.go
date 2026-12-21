@@ -566,3 +566,82 @@ func TestTurnLogEmptyFinalFinalizesLog(t *testing.T) {
 		t.Fatalf("tool block must be retained in the finalized log, got %q", lastEdit)
 	}
 }
+
+// TestRecordPlaceholder_MarksInterruptedTurnLog verifies that when a new
+// message's placeholder supersedes a still-running turn log (steering), the
+// abandoned log is closed with the "Interrupted" marker — the Working footer
+// (and the stop button it carries) collapses — instead of being left frozen.
+func TestRecordPlaceholder_MarksInterruptedTurnLog(t *testing.T) {
+	m := newTestManager()
+	m.config = &config.Config{}
+	m.config.Agents.Defaults.TurnLog.Enabled = true
+
+	ch := &turnLogIntegrationChannel{}
+	w := &channelWorker{
+		ch:      ch,
+		queue:   make(chan bus.OutboundMessage, 10),
+		done:    make(chan struct{}),
+		limiter: rate.NewLimiter(rate.Limit(1000), 100),
+	}
+
+	ctx := t.Context()
+	go m.runWorker(ctx, "telegram", w)
+
+	// 1. Tool feedback opens the growing log; the Working footer is visible and
+	// the log is not finalized (the turn is still running).
+	toolMsg := bus.OutboundMessage{
+		Channel: "telegram",
+		ChatID:  "42",
+		Content: "🔧 `exec`\n```json\n{\"command\":\"ls\"}\n```",
+		Context: bus.InboundContext{
+			Channel: "telegram",
+			ChatID:  "42",
+			Raw: map[string]string{
+				"message_kind":   "tool_feedback",
+				"tool_name":      "exec",
+				"tool_arguments": "ls",
+			},
+		},
+	}
+	w.queue <- bus.NormalizeOutboundMessage(toolMsg)
+
+	var sent []string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sent, _, _ = ch.snapshot()
+		if len(sent) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(sent) == 0 || !strings.Contains(sent[0], "Working") {
+		t.Fatalf("expected turn log with Working footer, got %v", sent)
+	}
+
+	// 2. A new message arrives: its placeholder supersedes the active turn log.
+	m.RecordPlaceholder("telegram", "42", "placeholder-2")
+
+	// 3. The abandoned log must be finalized with "Interrupted" (footer collapses).
+	var lastEdit string
+	var edits int
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, lastEdit, edits = ch.snapshot()
+		if edits > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if edits == 0 {
+		t.Fatal("expected the interrupted turn log to be edited")
+	}
+	if !strings.Contains(lastEdit, interruptedMarker) {
+		t.Fatalf("interrupted log must carry the %q marker, got %q", interruptedMarker, lastEdit)
+	}
+	if strings.Contains(lastEdit, "Working") {
+		t.Fatalf("Working footer must collapse on Interrupted, got %q", lastEdit)
+	}
+	if !strings.Contains(lastEdit, "exec") {
+		t.Fatalf("tool block must be retained in the interrupted log, got %q", lastEdit)
+	}
+}
