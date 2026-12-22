@@ -75,6 +75,15 @@ type AgentLoop struct {
 
 	turnSeq atomic.Uint64
 
+	// stopSeqs counts executed stop actions (hard aborts) per session. Turn
+	// workers snapshot their session's counter when they start; if it moved
+	// during the worker's life, «Стоп» happened while the worker was running,
+	// and its final publication (answer or empty turn-log final) is
+	// suppressed — the «Interrupted» stop reply owns closing the working
+	// message in place instead. Keyed per session so a stop in one session
+	// never suppresses another session's worker.
+	stopSeqs sync.Map // sessionKey -> *atomic.Uint64
+
 	// activeReqMu/activeReqCond/activeReqCount replace sync.WaitGroup to
 	// avoid the "WaitGroup is reused before previous Wait has returned" panic
 	// that occurs when Add(1) races with a goroutine-launched Wait().
@@ -258,6 +267,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				"chat_id":     msg.ChatID,
 			})
 			go func(m bus.InboundMessage, ph *turnState) {
+				// Snapshot this session's stop counter at worker start: any bump
+				// during the worker's life means «Стоп» was pressed while it ran,
+				// and its final publication must be suppressed (see
+				// runTurnWithSteering and the pending-stop branch below).
+				startStopSeq := al.stopSeqFor(sessionKey).Load()
 				var releaseSession bool
 				// Acquire semaphore slot (blocks if at capacity)
 				select {
@@ -325,13 +339,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, continueErr)
 						return
 					}
-					if continued != "" {
+					if continued != "" && al.stopSeqFor(sessionKey).Load() == startStopSeq {
 						al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, continued)
 					}
 					return
 				}
 
-				al.runTurnWithSteering(ctx, m)
+				al.runTurnWithSteering(ctx, m, startStopSeq)
 			}(msg, placeholder)
 
 			// TODO: Re-enable media cleanup after inbound media is properly consumed by the agent.

@@ -1849,6 +1849,376 @@ func TestAgentLoop_StopCommand_AbortsActiveTurnAndClearsQueuedSteering(t *testin
 	}
 }
 
+// outboundCollector drains the bus outbound channel and records everything the
+// agent publishes, so tests can assert on late arrivals — including messages
+// that race the «Interrupted» stop reply after a hard abort.
+type outboundCollector struct {
+	mu        sync.Mutex
+	outbounds []bus.OutboundMessage
+	done      chan struct{}
+}
+
+func newOutboundCollector(msgBus *bus.MessageBus) *outboundCollector {
+	oc := &outboundCollector{done: make(chan struct{})}
+	go func() {
+		for {
+			select {
+			case ob := <-msgBus.OutboundChan():
+				oc.mu.Lock()
+				oc.outbounds = append(oc.outbounds, ob)
+				oc.mu.Unlock()
+			case <-oc.done:
+				return
+			}
+		}
+	}()
+	return oc
+}
+
+func (oc *outboundCollector) stop() { close(oc.done) }
+
+func (oc *outboundCollector) contents() []string {
+	oc.mu.Lock()
+	defer oc.mu.Unlock()
+	out := make([]string, 0, len(oc.outbounds))
+	for _, ob := range oc.outbounds {
+		out = append(out, ob.Content)
+	}
+	return out
+}
+
+func (oc *outboundCollector) waitForContent(want string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, c := range oc.contents() {
+			if c == want {
+				return true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// TestAgentLoop_StopDuringTurn_SuppressesWorkerFinalPublication is a regression
+// test for the «Стоп» bug where hard-aborting an active turn still let the
+// worker publish its final outbound. With a live turn-log message, the aborted
+// turn's empty final silently closed the working message and deleted its log,
+// sending «Interrupted» to a fresh message. The per-session stop counter makes
+// the aborted worker suppress its final publication; «Interrupted» owns closing
+// the working message in place.
+func TestAgentLoop_StopDuringTurn_SuppressesWorkerFinalPublication(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "agent-test-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         tmpDir,
+				ModelName:         "test-model",
+				MaxTokens:         4096,
+				MaxToolIterations: 10,
+			},
+		},
+	}
+
+	msgBus := bus.NewMessageBus()
+	provider := &toolCallProvider{
+		toolCalls: []providers.ToolCall{
+			{
+				ID:   "call_1",
+				Type: "function",
+				Name: "cancel_tool",
+				Function: &providers.FunctionCall{
+					Name:      "cancel_tool",
+					Arguments: "{}",
+				},
+				Arguments: map[string]any{},
+			},
+		},
+		finalResp: "should not continue",
+	}
+
+	al := NewAgentLoop(cfg, msgBus, provider)
+	// A live turn-log message is what makes the aborted worker's empty final
+	// publish (finalizeTurnLogIfNeeded). Without it the bug is invisible in
+	// tests — the older stop tests run with a nil channel manager.
+	al.channelManager = &recordingChannelManager{activeTurnLog: true}
+
+	started := make(chan struct{})
+	al.RegisterTool(&interruptibleTool{name: "cancel_tool", started: started})
+	sessionKey := session.BuildMainSessionKey(routing.DefaultAgentID)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- al.Run(runCtx)
+	}()
+	defer func() {
+		cancelRun()
+		select {
+		case err := <-runErrCh:
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout waiting for Run to stop")
+		}
+	}()
+
+	oc := newOutboundCollector(msgBus)
+	defer oc.stop()
+
+	baseMsg := testInboundMessage(bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "test",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
+		SessionKey: sessionKey,
+	})
+
+	if err := msgBus.PublishInbound(context.Background(), bus.InboundMessage{
+		Context:    baseMsg.Context,
+		Content:    "do work",
+		SessionKey: sessionKey,
+	}); err != nil {
+		t.Fatalf("PublishInbound(start) error = %v", err)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for interruptible tool to start")
+	}
+
+	if err := msgBus.PublishInbound(context.Background(), bus.InboundMessage{
+		Context:    baseMsg.Context,
+		Content:    "/stop",
+		SessionKey: sessionKey,
+	}); err != nil {
+		t.Fatalf("PublishInbound(/stop) error = %v", err)
+	}
+
+	if !oc.waitForContent("Interrupted", 5*time.Second) {
+		t.Fatalf("timeout waiting for /stop reply, got outbounds: %q", oc.contents())
+	}
+
+	// Give the aborted worker time to reach its final publication point. Before
+	// the fix it published an empty final here (HasActiveTurnLog=true), closing
+	// the working message and pushing «Interrupted» to a new message.
+	time.Sleep(500 * time.Millisecond)
+
+	for _, c := range oc.contents() {
+		if c != "Interrupted" {
+			t.Fatalf("worker published %q after the stop — final publication not suppressed", c)
+		}
+	}
+}
+
+// gatedFirstCallProvider blocks the first Chat call until release closes, then
+// returns a plain final answer (no tool calls). The second call returns a tool
+// call so a steer continuation blocks inside the tool. Later calls return
+// finalResp.
+type gatedFirstCallProvider struct {
+	mu          sync.Mutex
+	calls       int
+	firstCalled chan struct{}
+	release     chan struct{}
+	finalResp   string
+}
+
+func (p *gatedFirstCallProvider) Chat(
+	ctx context.Context,
+	messages []providers.Message,
+	toolDefs []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+) (*providers.LLMResponse, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+
+	switch call {
+	case 1:
+		close(p.firstCalled)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &providers.LLMResponse{Content: "answer one"}, nil
+	case 2:
+		return &providers.LLMResponse{
+			Content: "",
+			ToolCalls: []providers.ToolCall{
+				{
+					ID:   "call_1",
+					Type: "function",
+					Name: "cancel_tool",
+					Function: &providers.FunctionCall{
+						Name:      "cancel_tool",
+						Arguments: "{}",
+					},
+					Arguments: map[string]any{},
+				},
+			},
+		}, nil
+	}
+	return &providers.LLMResponse{Content: p.finalResp, ToolCalls: []providers.ToolCall{}}, nil
+}
+
+func (p *gatedFirstCallProvider) GetDefaultModel() string {
+	return "gated-mock"
+}
+
+// TestAgentLoop_StopDuringSteeredTurn_SuppressesFinalPublication is a
+// regression test for the «Стоп» bug in the steered-turn flow: a follow-up
+// message is injected into the running turn, the stop hard-aborts it mid tool
+// phase, and the worker must not publish a final outbound afterwards — the
+// empty final (live turn-log open) would silently close the working message and
+// push «Interrupted» to a new message. The per-session stop counter suppresses
+// the publication — «Interrupted» owns closing the message in place.
+func TestAgentLoop_StopDuringSteeredTurn_SuppressesFinalPublication(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "agent-test-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         tmpDir,
+				ModelName:         "test-model",
+				MaxTokens:         4096,
+				MaxToolIterations: 10,
+			},
+		},
+	}
+
+	msgBus := bus.NewMessageBus()
+	provider := &gatedFirstCallProvider{
+		firstCalled: make(chan struct{}),
+		release:     make(chan struct{}),
+		finalResp:   "should not continue",
+	}
+
+	al := NewAgentLoop(cfg, msgBus, provider)
+	// A live turn-log message makes the aborted worker's empty final publish
+	// (finalizeTurnLogIfNeeded) — that is the bug being regressed.
+	al.channelManager = &recordingChannelManager{activeTurnLog: true}
+	started := make(chan struct{})
+	al.RegisterTool(&interruptibleTool{name: "cancel_tool", started: started})
+	sessionKey := session.BuildMainSessionKey(routing.DefaultAgentID)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- al.Run(runCtx)
+	}()
+	defer func() {
+		cancelRun()
+		select {
+		case err := <-runErrCh:
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout waiting for Run to stop")
+		}
+	}()
+
+	oc := newOutboundCollector(msgBus)
+	defer oc.stop()
+
+	baseMsg := testInboundMessage(bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "test",
+			ChatID:   "chat1",
+			ChatType: "direct",
+			SenderID: "user1",
+		},
+		SessionKey: sessionKey,
+	})
+
+	// 1. Start the initial turn; its LLM call blocks until released.
+	if err := msgBus.PublishInbound(context.Background(), bus.InboundMessage{
+		Context:    baseMsg.Context,
+		Content:    "question one",
+		SessionKey: sessionKey,
+	}); err != nil {
+		t.Fatalf("PublishInbound(start) error = %v", err)
+	}
+
+	select {
+	case <-provider.firstCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for first LLM call to start")
+	}
+
+	// 2. Queue a steering message while the turn is running.
+	if err := msgBus.PublishInbound(context.Background(), bus.InboundMessage{
+		Context:    baseMsg.Context,
+		Content:    "question two",
+		SessionKey: sessionKey,
+	}); err != nil {
+		t.Fatalf("PublishInbound(steer) error = %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for al.pendingSteeringCountForScope(sessionKey) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timeout waiting for steer message to enter the queue")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 3. Let the first LLM call finish. The queued steer is picked up when the
+	//    direct response is checked, so the turn continues with it injected and
+	//    blocks inside cancel_tool on the next iteration.
+	close(provider.release)
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for continuation tool to start")
+	}
+
+	// 4. Stop while the continuation is running.
+	if err := msgBus.PublishInbound(context.Background(), bus.InboundMessage{
+		Context:    baseMsg.Context,
+		Content:    "/stop",
+		SessionKey: sessionKey,
+	}); err != nil {
+		t.Fatalf("PublishInbound(/stop) error = %v", err)
+	}
+
+	if !oc.waitForContent("Interrupted", 5*time.Second) {
+		t.Fatalf("timeout waiting for /stop reply, got outbounds: %q", oc.contents())
+	}
+
+	// 5. Give the aborted worker time to reach its final publication point.
+	//    Before the fix it published an empty final here, closing the working
+	//    message and pushing «Interrupted» to a new message.
+	time.Sleep(500 * time.Millisecond)
+
+	for _, c := range oc.contents() {
+		if c != "Interrupted" {
+			t.Fatalf("worker published %q after the stop — final publication not suppressed", c)
+		}
+	}
+}
+
 // capturingMockProvider captures messages sent to Chat for inspection.
 type capturingMockProvider struct {
 	response  string

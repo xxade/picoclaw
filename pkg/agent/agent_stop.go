@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/commands"
@@ -109,6 +110,13 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 		return result, nil
 	}
 
+	// Bump the session's stop counter BEFORE the abort: the aborted worker
+	// unwinds as soon as the context is canceled (possibly while HardAbort is
+	// still finishing), and its final publication must observe the bump to
+	// suppress itself. The «Interrupted» reply owns closing the working
+	// message in place.
+	al.stopSeqFor(sessionKey).Add(1)
+
 	if err := al.HardAbort(sessionKey); err != nil {
 		if al.getActiveTurnState(sessionKey) == nil {
 			result.Stopped = cleared > 0
@@ -127,6 +135,18 @@ func (al *AgentLoop) markPendingStop(sessionKey string) {
 		return
 	}
 	al.pendingStops.Store(sessionKey, struct{}{})
+}
+
+// stopSeqFor returns the session's stop counter, creating it on first use.
+// The counter is bumped when a stop hard-aborts the session's active turn;
+// turn workers compare it against their start-time snapshot to detect a stop
+// that happened while they were running (see runTurnWithSteering).
+func (al *AgentLoop) stopSeqFor(sessionKey string) *atomic.Uint64 {
+	if v, ok := al.stopSeqs.Load(sessionKey); ok {
+		return v.(*atomic.Uint64)
+	}
+	v, _ := al.stopSeqs.LoadOrStore(sessionKey, new(atomic.Uint64))
+	return v.(*atomic.Uint64)
 }
 
 // isStopButtonPress reports whether the inbound message is a press of the

@@ -18,7 +18,12 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 	al.publishResponseOrError(ctx, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
 }
 
-func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage) {
+// runTurnWithSteering runs a complete turn for a message and drains its
+// steering queue. startStopSeq is the agent's stop-counter snapshot taken when
+// the worker started; if it moved during the worker's life, a «Стоп» press
+// happened while this worker was running — its final publication is suppressed
+// (the «Interrupted» stop reply owns closing the working message in place).
+func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage, startStopSeq uint64) {
 	// Process the initial message
 	response, err := al.processMessage(ctx, initialMsg)
 	if err != nil {
@@ -54,6 +59,20 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 			})
 	} else if continued != "" {
 		finalResponse = continued
+	}
+
+	// A stop happened while this worker was running: suppress the final
+	// publication entirely. Publishing here would race the «Interrupted» stop
+	// reply — an empty final (aborted turn) would silently close the working
+	// message and delete its turn-log, sending «Interrupted» to a fresh message,
+	// and a completed answer would arrive as a new message after the stop.
+	if al.stopSeqFor(target.SessionKey).Load() > startStopSeq {
+		logger.InfoCF("agent", "Stop during turn, suppressing final publication", map[string]any{
+			"channel":     target.Channel,
+			"chat_id":     target.ChatID,
+			"session_key": target.SessionKey,
+		})
+		return
 	}
 
 	// Publish final response. Called even when empty so that turns ending
