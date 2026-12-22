@@ -75,7 +75,7 @@ func TestBuiltinStop_UsesRuntimeStopper(t *testing.T) {
 	if res.Outcome != OutcomeHandled {
 		t.Fatalf("/stop: outcome=%v, want=%v", res.Outcome, OutcomeHandled)
 	}
-	if reply != "Interrupted" {
+	if reply != "`interrupted`" {
 		t.Fatalf("/stop reply=%q", reply)
 	}
 }

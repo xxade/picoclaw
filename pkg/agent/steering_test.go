@@ -1074,7 +1074,7 @@ func TestAgentLoop_Run_PendingStopStillContinuesQueuedFollowUp(t *testing.T) {
 	for !stopSeen {
 		select {
 		case outbound := <-msgBus.OutboundChan():
-			if outbound.ChatID == "target-chat" && outbound.Content == "Interrupted" {
+			if outbound.ChatID == "target-chat" && outbound.Content == "`interrupted`" {
 				stopSeen = true
 			}
 		case <-time.After(10 * time.Millisecond):
@@ -1815,7 +1815,7 @@ func TestAgentLoop_StopCommand_AbortsActiveTurnAndClearsQueuedSteering(t *testin
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
-		want := "Interrupted"
+		want := "`interrupted`"
 		if outbound.Content != want {
 			t.Fatalf("stop reply = %q, want %q", outbound.Content, want)
 		}
@@ -2006,7 +2006,7 @@ func TestAgentLoop_StopDuringTurn_SuppressesWorkerFinalPublication(t *testing.T)
 		t.Fatalf("PublishInbound(/stop) error = %v", err)
 	}
 
-	if !oc.waitForContent("Interrupted", 5*time.Second) {
+	if !oc.waitForContent("`interrupted`", 5*time.Second) {
 		t.Fatalf("timeout waiting for /stop reply, got outbounds: %q", oc.contents())
 	}
 
@@ -2016,7 +2016,7 @@ func TestAgentLoop_StopDuringTurn_SuppressesWorkerFinalPublication(t *testing.T)
 	time.Sleep(500 * time.Millisecond)
 
 	for _, c := range oc.contents() {
-		if c != "Interrupted" {
+		if c != "`interrupted`" {
 			t.Fatalf("worker published %q after the stop — final publication not suppressed", c)
 		}
 	}
@@ -2203,7 +2203,7 @@ func TestAgentLoop_StopDuringSteeredTurn_SuppressesFinalPublication(t *testing.T
 		t.Fatalf("PublishInbound(/stop) error = %v", err)
 	}
 
-	if !oc.waitForContent("Interrupted", 5*time.Second) {
+	if !oc.waitForContent("`interrupted`", 5*time.Second) {
 		t.Fatalf("timeout waiting for /stop reply, got outbounds: %q", oc.contents())
 	}
 
@@ -2213,7 +2213,7 @@ func TestAgentLoop_StopDuringSteeredTurn_SuppressesFinalPublication(t *testing.T
 	time.Sleep(500 * time.Millisecond)
 
 	for _, c := range oc.contents() {
-		if c != "Interrupted" {
+		if c != "`interrupted`" {
 			t.Fatalf("worker published %q after the stop — final publication not suppressed", c)
 		}
 	}

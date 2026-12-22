@@ -30,10 +30,11 @@ func stopCommand() Definition {
 }
 
 // FormatStopReply renders a user-facing reply for a stop request. A stopped
-// task gets the concise "Interrupted": the Telegram stop button renders this in
-// place of itself in the working message (the turn-log final), so there is no
-// separate "Task stopped … was canceled" notice anymore. An empty string means
-// no reply should be sent (see StopResult.Suppress).
+// task gets the concise lowercase `interrupted` wrapped in inline code
+// (monospace): the Telegram stop button renders this in place of itself in the
+// working message (the turn-log final), so there is no separate "Task stopped …
+// was canceled" notice anymore. An empty string means no reply should be sent
+// (see StopResult.Suppress).
 func FormatStopReply(result StopResult) string {
 	if result.Suppress {
 		return ""
@@ -41,5 +42,5 @@ func FormatStopReply(result StopResult) string {
 	if !result.Stopped {
 		return "No active task to stop."
 	}
-	return "Interrupted"
+	return "`interrupted`"
 }
