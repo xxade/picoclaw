@@ -270,8 +270,8 @@ func TestWorkingStopButtonRichFormat(t *testing.T) {
 	if got != want {
 		t.Fatalf("stop button format wrong (emoji must come first), got %q", got)
 	}
-	if workingStopButtonRich(workingEmoji{}) != "" {
-		t.Fatal("empty entry must yield empty button")
+	if got := workingStopButtonRich(workingEmoji{}); got != `<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger">Стоп</tg-button></tg-button-row>` {
+		t.Fatalf("empty entry must yield a text-only stop button, got %q", got)
 	}
 	if workingStopButtonRich(workingEmoji{ID: "123"}) != `<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger"><tg-emoji emoji-id="123">🖤</tg-emoji> Стоп</tg-button></tg-button-row>` {
 		t.Fatal("missing alt must fall back to default")

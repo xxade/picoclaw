@@ -908,11 +908,11 @@ func (c *TelegramChannel) finalizeToolFeedbackMessageForChat(
 }
 
 // SendPlaceholder implements channels.PlaceholderCapable.
-// When a working_emoji source is configured, the placeholder doubles as the
-// "Working" progress indicator (random custom emoji + label, rich markdown
-// preferred) — the same line that closes the growing turn-log message, so the
-// indicator appears from the very first moment of the turn and collapses into
-// the log on the first flush. Without emoji config it degrades to the legacy
+// When a working_emoji source is configured, the placeholder shows the tap-to-
+// stop button (rich markdown preferred): the custom emoji decorates the button
+// once the pool has loaded, but the button itself renders even while the pool
+// is still empty (text-only row), so the control is always-on from the very
+// first moment of the turn. Without emoji config it degrades to the legacy
 // random placeholder text (e.g. "Thinking... 💭"). The placeholder is later
 // edited to the actual response via EditMessage (channels.MessageEditor).
 func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (string, error) {
@@ -926,7 +926,8 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 		return "", err
 	}
 
-	if emoji := c.pickWorkingEmoji(); c.workingEmojiConfigured() && (emoji.ID != "" || emoji.Alt != "") {
+	if c.workingEmojiConfigured() {
+		emoji := c.pickWorkingEmoji()
 		if c.richEnabled() {
 			button := workingStopButtonRich(emoji)
 			msgID, err := c.sendRichText(ctx, cid, threadID, button, "")
@@ -941,13 +942,17 @@ func (c *TelegramChannel) SendPlaceholder(ctx context.Context, chatID string) (s
 				"error": err.Error(),
 			})
 		}
-		phMsg := tu.Message(tu.ID(cid), workingFooterPlain(emoji))
-		phMsg.MessageThreadID = threadID
-		pMsg, err := c.bot.SendMessage(ctx, phMsg)
-		if err != nil {
-			return "", err
+		if footer := workingFooterPlain(emoji); footer != "" {
+			phMsg := tu.Message(tu.ID(cid), footer)
+			phMsg.MessageThreadID = threadID
+			pMsg, err := c.bot.SendMessage(ctx, phMsg)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%d", pMsg.MessageID), nil
 		}
-		return fmt.Sprintf("%d", pMsg.MessageID), nil
+		// No emoji for the plain footer (pool empty and rich unavailable):
+		// degrade to the legacy placeholder text below.
 	}
 
 	text := phCfg.GetRandomText()

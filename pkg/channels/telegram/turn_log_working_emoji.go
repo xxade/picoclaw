@@ -220,10 +220,12 @@ func (c *TelegramChannel) fetchWorkingEmojiSet(ctx context.Context, setName stri
 // command passthrough in handleCallbackQuery), so it cancels that session's
 // active turn — including cron sessions. The button closes the log only while
 // no final answer has arrived yet (turnLogHasFinal), so it disappears when the
-// turn completes. Empty when no custom emoji is available.
+// turn completes. When no custom emoji is available yet (pool still loading or
+// fetch failed) it renders a text-only row so the tap-to-stop control stays
+// always-on.
 func workingStopButtonRich(e workingEmoji) string {
 	if e.ID == "" {
-		return ""
+		return `<tg-button-row align="left"><tg-button type="callback_data" data="/stop" style="danger">Стоп</tg-button></tg-button-row>`
 	}
 	alt := e.Alt
 	if alt == "" {
