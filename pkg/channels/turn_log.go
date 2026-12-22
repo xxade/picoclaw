@@ -321,20 +321,16 @@ func (tl *turnLog) stop() {
 	tl.mu.Unlock()
 }
 
-// interruptedMarker is the text rendered in place of the Working indicator when
-// a turn is interrupted by a newer message (steering): the growing message gets
-// this as its final paragraph and the stop button / Working footer collapse.
-const interruptedMarker = "Interrupted"
-
-// finalizeInterrupted appends an "Interrupted" final segment and finalizes the
-// log so its Working footer (and the stop button it carries) collapses. Used
-// when a new message's placeholder supersedes a still-running turn: instead of
-// freezing the interrupted message with its button, it is closed with the
-// "Interrupted" marker in place of the button.
+// finalizeInterrupted closes a turn log that a newer message superseded
+// (steering) without adding any marker text: an empty Final segment marks the
+// log complete so turnLogHasFinal hides the Working footer and the stop button
+// it carries, but renders to nothing. The message keeps whatever content it
+// already had. Used when a new message's placeholder supersedes a still-running
+// turn instead of freezing it with its button.
 func (tl *turnLog) finalizeInterrupted(ctx context.Context) error {
 	tl.appendSegment(ctx, TurnLogSegment{
 		Kind:  TurnLogSegmentText,
-		Text:  interruptedMarker,
+		Text:  "",
 		Final: true,
 	})
 	return tl.finalize(ctx)

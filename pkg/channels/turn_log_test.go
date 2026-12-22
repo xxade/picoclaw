@@ -429,6 +429,7 @@ type turnLogIntegrationChannel struct {
 	sent      []string
 	lastEdit  string
 	editCount int
+	deleted   []string
 }
 
 // RenderTurnLog mirrors the Telegram footer logic: a "Working" footer closes
@@ -478,6 +479,21 @@ func (c *turnLogIntegrationChannel) snapshot() (sent []string, lastEdit string, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.sent...), c.lastEdit, c.editCount
+}
+
+// DeleteMessage implements channels.MessageDeleter so the manager can remove
+// orphaned placeholders (records the deletion for assertions).
+func (c *turnLogIntegrationChannel) DeleteMessage(_ context.Context, _ string, messageID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deleted = append(c.deleted, messageID)
+	return nil
+}
+
+func (c *turnLogIntegrationChannel) deletedSnapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.deleted...)
 }
 
 // TestTurnLogEmptyFinalFinalizesLog drives the manager worker directly: a tool
@@ -567,11 +583,12 @@ func TestTurnLogEmptyFinalFinalizesLog(t *testing.T) {
 	}
 }
 
-// TestRecordPlaceholder_MarksInterruptedTurnLog verifies that when a new
-// message's placeholder supersedes a still-running turn log (steering), the
-// abandoned log is closed with the "Interrupted" marker — the Working footer
-// (and the stop button it carries) collapses — instead of being left frozen.
-func TestRecordPlaceholder_MarksInterruptedTurnLog(t *testing.T) {
+// TestRecordPlaceholder_SilentlyFinalizesInterruptedTurnLog verifies that when
+// a new message's placeholder supersedes a still-running turn log (steering),
+// the abandoned log is closed silently — the Working footer (and the stop button
+// it carries) collapses, no marker text is added, and the existing content is
+// retained — instead of being left frozen or labeled.
+func TestRecordPlaceholder_SilentlyFinalizesInterruptedTurnLog(t *testing.T) {
 	m := newTestManager()
 	m.config = &config.Config{}
 	m.config.Agents.Defaults.TurnLog.Enabled = true
@@ -621,7 +638,9 @@ func TestRecordPlaceholder_MarksInterruptedTurnLog(t *testing.T) {
 	// 2. A new message arrives: its placeholder supersedes the active turn log.
 	m.RecordPlaceholder("telegram", "42", "placeholder-2")
 
-	// 3. The abandoned log must be finalized with "Interrupted" (footer collapses).
+	// 3. The abandoned log must be finalized silently: the Working footer (and
+	// the stop button it carries) collapses, no marker text is added, and the
+	// existing content is retained.
 	var lastEdit string
 	var edits int
 	deadline = time.Now().Add(3 * time.Second)
@@ -635,23 +654,23 @@ func TestRecordPlaceholder_MarksInterruptedTurnLog(t *testing.T) {
 	if edits == 0 {
 		t.Fatal("expected the interrupted turn log to be edited")
 	}
-	if !strings.Contains(lastEdit, interruptedMarker) {
-		t.Fatalf("interrupted log must carry the %q marker, got %q", interruptedMarker, lastEdit)
-	}
 	if strings.Contains(lastEdit, "Working") {
-		t.Fatalf("Working footer must collapse on Interrupted, got %q", lastEdit)
+		t.Fatalf("Working footer must collapse on interrupt, got %q", lastEdit)
+	}
+	if strings.Contains(lastEdit, "Interrupted") {
+		t.Fatalf("interrupted log must not carry any marker text, got %q", lastEdit)
 	}
 	if !strings.Contains(lastEdit, "exec") {
 		t.Fatalf("tool block must be retained in the interrupted log, got %q", lastEdit)
 	}
 }
 
-// TestRecordPlaceholder_MarksOrphanedPlaceholderInterrupted verifies that a
-// placeholder superseded before the turn adopted it into a turn-log (orphaned —
-// no turn-log was ever created for it) is still closed with the "Interrupted"
-// marker instead of lingering with its Working indicator and stop button. This
+// TestRecordPlaceholder_DeletesOrphanedPlaceholder verifies that a placeholder
+// superseded before the turn adopted it into a turn-log (orphaned — no turn-log
+// was ever created for it, so it carries only the Working footer and stop
+// button) is deleted instead of lingering with its indicator and button. This
 // is the common case when messages arrive faster than the turn's first output.
-func TestRecordPlaceholder_MarksOrphanedPlaceholderInterrupted(t *testing.T) {
+func TestRecordPlaceholder_DeletesOrphanedPlaceholder(t *testing.T) {
 	m := newTestManager()
 	m.config = &config.Config{}
 	m.config.Agents.Defaults.TurnLog.Enabled = true
@@ -665,24 +684,20 @@ func TestRecordPlaceholder_MarksOrphanedPlaceholderInterrupted(t *testing.T) {
 	// A second message supersedes it before adoption → msg-1 is orphaned.
 	m.RecordPlaceholder("telegram", "42", "msg-2")
 
-	// The orphaned placeholder must be edited to "Interrupted" (footer collapses).
-	var lastEdit string
-	var edits int
+	// The orphaned placeholder must be deleted (Working footer + button gone).
+	var deleted []string
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		_, lastEdit, edits = ch.snapshot()
-		if edits > 0 {
+		deleted = ch.deletedSnapshot()
+		if len(deleted) > 0 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if edits == 0 {
-		t.Fatal("expected the orphaned placeholder to be edited")
+	if len(deleted) == 0 {
+		t.Fatal("expected the orphaned placeholder to be deleted")
 	}
-	if !strings.Contains(lastEdit, interruptedMarker) {
-		t.Fatalf("orphaned placeholder must carry the %q marker, got %q", interruptedMarker, lastEdit)
-	}
-	if strings.Contains(lastEdit, "Working") {
-		t.Fatalf("Working footer must collapse on Interrupted, got %q", lastEdit)
+	if deleted[0] != "msg-1" {
+		t.Fatalf("expected msg-1 to be deleted, got %v", deleted)
 	}
 }

@@ -44,7 +44,7 @@ type StopResult struct {
 	TaskName string
 	// Suppress tells the caller to send NO reply at all. It is set when the
 	// turn is already finalizing/completed (its answer is being or has been
-	// delivered), so a "Stopped" message would be a redundant second message
+	// delivered), so an "Interrupted" message would be a redundant second message
 	// next to the answer.
 	Suppress bool
 }

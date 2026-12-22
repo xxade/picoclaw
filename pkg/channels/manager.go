@@ -566,10 +566,13 @@ func (m *Manager) finalizeInterruptedTurnLog(tl *turnLog) {
 	}()
 }
 
-// finalizeOrphanedPlaceholder marks a placeholder that was superseded before
-// the turn adopted it into a turn-log. The placeholder message (sent with the
-// stop button) is closed with the "Interrupted" marker through a minimal
-// turn-log so the Working footer and button collapse in place.
+// finalizeOrphanedPlaceholder removes a placeholder that was superseded before
+// the turn adopted it into a turn-log. The placeholder message carries only the
+// Working footer and the stop button (no turn content yet), so there is nothing
+// worth keeping: deleting it in the background removes the stale indicator and
+// button cleanly. (Closing it with an empty final segment would render to
+// nothing, the edit would be skipped, and the button would linger — hence the
+// delete.)
 func (m *Manager) finalizeOrphanedPlaceholder(channel, chatID, messageID string) {
 	m.mu.RLock()
 	ch, ok := m.channels[channel]
@@ -577,25 +580,15 @@ func (m *Manager) finalizeOrphanedPlaceholder(channel, chatID, messageID string)
 	if !ok {
 		return
 	}
-	tlc, ok := ch.(TurnLogCapableChannel)
+	deleter, ok := ch.(MessageDeleter)
 	if !ok {
 		return
 	}
-	tl := newTurnLog(
-		channel, chatID, tlc, 0, DefaultTurnLogThrottle,
-		func(ctx context.Context, content string) (string, error) {
-			return tlc.TurnLogSend(ctx, chatID, content)
-		},
-		func(ctx context.Context, messageID, content string) error {
-			return tlc.TurnLogEdit(ctx, chatID, messageID, content)
-		},
-	)
-	tl.adoptMessage(messageID)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := tl.finalizeInterrupted(ctx); err != nil {
-			logger.InfoCF("channels", "orphaned placeholder Interrupted edit failed", map[string]any{
+		if err := deleter.DeleteMessage(ctx, chatID, messageID); err != nil {
+			logger.InfoCF("channels", "orphaned placeholder delete failed", map[string]any{
 				"channel": channel, "chat_id": chatID, "message_id": messageID, "error": err.Error(),
 			})
 		}

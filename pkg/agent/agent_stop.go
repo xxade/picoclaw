@@ -43,7 +43,7 @@ func (al *AgentLoop) tryHandleStopCommand(
 	}
 
 	if result.Suppress {
-		// The turn is already delivering its final answer. A "Stopped" message
+		// The turn is already delivering its final answer. An "Interrupted" message
 		// would be a redundant second message next to the answer — stay silent.
 		return true
 	}
@@ -88,8 +88,8 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 	}
 
 	// If the turn is already finalizing/completed, its final answer is being
-	// (or has just been) delivered. Stopping is too late to prevent it, and a
-	// "Stopped" reply would arrive as a redundant second message next to the
+	// (or has just been) delivered. Stopping is too late to prevent it, and an
+	// "Interrupted" reply would arrive as a redundant second message next to the
 	// answer. Suppress the reply entirely and leave the turn alone (no hard
 	// abort, so the delivered answer is not rolled back from history).
 	if phase := ts.currentPhase(); phase == TurnPhaseFinalizing || phase == TurnPhaseCompleted {
